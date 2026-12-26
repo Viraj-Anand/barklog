@@ -1,0 +1,108 @@
+# barklog
+
+I wanted to know if my dog barks when I'm out. Every product wanted to sell me a cloud
+camera. So: a microphone, a classifier that runs on-device, and a log. No video, no cloud,
+no audio ever leaves the flat. Only timestamps.
+
+```
+$ barklog today
+Barked 3×, 4 min 52 s in total, longest 4 min 10 s at 13:20, listened for 8 h 41 min.
+  09:12         2 s     1 burst  peak 0.71
+  13:20  4 min 10 s   38 bursts  peak 0.93
+  16:47        40 s    6 bursts  peak 0.80
+```
+
+(Example output. It also says when it was *not* listening, so silence means silence.)
+
+**Status: early.** The code works end to end on recorded barks played through a simulated
+microphone on Linux. It has not yet run on a real Raspberry Pi, on macOS or
+Windows, or in a real flat.
+
+## Try it without buying anything
+
+You need Python 3.11+ on 64-bit Linux, an Apple Silicon Mac or Windows. Reading anything but
+16 kHz mono WAV also needs `ffmpeg`. On Linux, install `libportaudio2` too.
+
+```
+python3 -m venv .venv && source .venv/bin/activate    # Windows: .venv\Scripts\activate
+pip install .
+barklog analyze recording.m4a    # a phone recording of your dog
+barklog run                      # listen with the built-in microphone
+```
+
+On a Mac, allow the terminal to use the microphone when asked, and use
+`caffeinate -i barklog run` to keep it awake with the lid open.
+
+## Raspberry Pi
+
+- Raspberry Pi 4 or 5 with 64-bit Raspberry Pi OS (Bookworm or later)
+- any USB microphone
+
+```
+git clone https://github.com/jannelaiho/barklog && cd barklog
+./install.sh
+barklog devices                          # find your microphone
+nano ~/.config/barklog/config.toml       # set audio.device
+sudo systemctl restart barklog
+journalctl -fu barklog                   # clap, bark, watch
+```
+
+`install.sh` sets up a service that starts at boot and restarts by itself, for example after
+the microphone was unplugged. If `barklog` is not found, log out and in again.
+
+## Commands
+
+| | |
+|---|---|
+| `barklog today`, `barklog week` | what happened |
+| `barklog run` | listen (the service does this) |
+| `barklog analyze FILE` | check a recording without logging it |
+| `barklog run --calibrate`, then `barklog calibration` | pick a threshold from your own data |
+| `barklog devices` | list microphones |
+| `barklog test-notify` | try out ntfy and the webhook |
+
+## Notifications
+
+All off until you set them in the [config file](config.example.toml).
+
+- **ntfy** and **webhook**: a push when a bout starts, at most one per 15 minutes.
+- **MQTT**: every bout, as JSON on `barklog/event` and as ON/OFF on `barklog/state`. Home
+  Assistant finds the sensor by itself. Install with `pip install '.[mqtt]'`; `install.sh`
+  already includes it.
+
+## How it works
+
+Audio is cut into 1-second windows that overlap by half. [YAMNet](https://github.com/tensorflow/models/tree/master/research/audioset/yamnet),
+Google's pretrained sound model, scores each one for 521 kinds of sound, and barklog uses
+"Dog". Barks less than 10 seconds apart are one bout. Bouts go to SQLite.
+
+Start times and durations are accurate to about a second. "Bursts" counts separate barks or
+unbroken runs of them, not every single woof.
+
+## How accurate is it?
+
+On [ESC-50](https://github.com/karolpiczak/ESC-50), with default settings, it found **40 of 40**
+dog clips and raised **2 false alarms in 392** other clips (a pig and a crow).
+
+Background noise is the weak spot. With rain 10 dB below the bark it found 24 of 40. The full
+table is in [docs/tuning.md](docs/tuning.md). These are clean, short clips, and the set has no
+speech, music or TV, so expect a real home to be harder. Real numbers will follow after a
+month of use.
+
+## Good to know
+
+- Where the microphone stands matters more than any setting. See [tuning](docs/tuning.md).
+- It cannot tell your dog from the neighbour's, or from one on TV.
+- What is stored and sent: [docs/privacy.md](docs/privacy.md).
+
+## Development
+
+```
+pip install -e '.[dev]'
+pytest
+ruff check . && ruff format --check .
+mypy
+```
+
+MIT licence. The YAMNet model is downloaded from Google on first use and is not part of this
+repository.

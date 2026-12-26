@@ -1,0 +1,93 @@
+"""SQLite event log. Times are Unix seconds (UTC); the CLI shows local time."""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+from .events import Bout
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS bouts (
+    id INTEGER PRIMARY KEY,
+    start REAL NOT NULL,
+    end REAL NOT NULL,
+    peak REAL NOT NULL,
+    bursts INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS bouts_start ON bouts (start);
+
+-- When the logger was actually listening, so "no barks" can be told from "not running".
+CREATE TABLE IF NOT EXISTS sessions (
+    id INTEGER PRIMARY KEY,
+    start REAL NOT NULL,
+    end REAL NOT NULL
+);
+
+-- Filled only by `barklog run --calibrate`.
+CREATE TABLE IF NOT EXISTS calibration (
+    start REAL NOT NULL,
+    end REAL NOT NULL,
+    score REAL NOT NULL,
+    top_label TEXT NOT NULL
+);
+"""
+
+
+class Store:
+    def __init__(self, path: Path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch(mode=0o600)
+        self.db = sqlite3.connect(path, isolation_level=None)
+        self.db.execute("PRAGMA journal_mode = WAL")
+        self.db.execute("PRAGMA synchronous = NORMAL")
+        self.db.executescript(SCHEMA)
+
+    def close(self) -> None:
+        self.db.close()
+
+    def add_bout(self, bout: Bout) -> int:
+        cursor = self.db.execute(
+            "INSERT INTO bouts (start, end, peak, bursts) VALUES (?, ?, ?, ?)",
+            (bout.start, bout.end, bout.peak, bout.bursts),
+        )
+        return cursor.lastrowid or 0
+
+    def update_bout(self, bout_id: int, bout: Bout) -> None:
+        self.db.execute(
+            "UPDATE bouts SET end = ?, peak = ?, bursts = ? WHERE id = ?",
+            (bout.end, bout.peak, bout.bursts, bout_id),
+        )
+
+    def bouts(self, since: float, until: float) -> list[Bout]:
+        rows = self.db.execute(
+            "SELECT start, end, peak, bursts FROM bouts"
+            " WHERE start >= ? AND start < ? ORDER BY start",
+            (since, until),
+        )
+        return [Bout(*row) for row in rows]
+
+    def start_session(self, now: float) -> int:
+        return (
+            self.db.execute("INSERT INTO sessions (start, end) VALUES (?, ?)", (now, now)).lastrowid
+            or 0
+        )
+
+    def touch_session(self, session_id: int, now: float) -> None:
+        self.db.execute("UPDATE sessions SET end = ? WHERE id = ?", (now, session_id))
+
+    def listened(self, since: float, until: float) -> float:
+        """Seconds of listening within the range."""
+        row = self.db.execute(
+            "SELECT SUM(MAX(0, MIN(end, ?) - MAX(start, ?))) FROM sessions", (until, since)
+        ).fetchone()
+        return row[0] or 0.0
+
+    def add_calibration(self, start: float, end: float, score: float, label: str) -> None:
+        self.db.execute("INSERT INTO calibration VALUES (?, ?, ?, ?)", (start, end, score, label))
+
+    def calibration(self) -> list[tuple[float, float, float, str]]:
+        return self.db.execute("SELECT * FROM calibration ORDER BY start").fetchall()
+
+    def clear_calibration(self) -> None:
+        self.db.execute("DELETE FROM calibration")

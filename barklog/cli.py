@@ -1,0 +1,236 @@
+"""Command line interface."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import signal
+import sys
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from . import __version__
+from . import config as configuration
+from .capture import CaptureError, audio_file, list_devices, microphone
+from .classify import HOP, SAMPLE_RATE, Classifier, ModelError, download_model
+from .config import Config, ConfigError, Detection
+from .events import Bout, BoutTracker
+from .store import Store
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="barklog", description="Local-first bark logger.")
+    parser.add_argument("--version", action="version", version=__version__)
+    parser.add_argument("--config", type=Path, help="config file (TOML)")
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    run = commands.add_parser("run", help="listen to the microphone and log barks")
+    run.add_argument("--calibrate", action="store_true", help="also log every faint candidate")
+    run.add_argument("--save-clips", action="store_true", help="save audio of each bout")
+    commands.add_parser("today", help="today's barking")
+    commands.add_parser("week", help="the last 7 days")
+    analyze = commands.add_parser("analyze", help="check a recording, without logging it")
+    analyze.add_argument("file", type=Path)
+    calibration = commands.add_parser("calibration", help="report on `run --calibrate` data")
+    calibration.add_argument("--clear", action="store_true", help="delete the calibration data")
+    commands.add_parser("devices", help="list microphones")
+    commands.add_parser("test-notify", help="send a test message to ntfy and the webhook")
+    commands.add_parser("download-model", help="fetch the YAMNet model (4 MB)")
+
+    args = parser.parse_args(argv)
+    try:
+        config = configuration.load(args.config)
+        return COMMANDS[args.command](args, config) or 0
+    except (ConfigError, CaptureError, ModelError, RuntimeError) as e:
+        print(f"barklog: {e}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+
+
+def cmd_run(args, config: Config) -> None:
+    from .daemon import listen
+    from .notify import Notifier
+
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    config.storage.save_clips |= args.save_clips
+    download_model()
+    classify = Classifier()
+    store = Store(config.database)
+    notifier = Notifier(config)
+
+    # systemd stops with SIGTERM: leave through the same clean path as Ctrl+C.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    log = logging.getLogger("barklog")
+    log.info("listening, threshold %.2f, log in %s", config.detection.threshold, config.database)
+    if config.storage.save_clips:
+        log.warning("saving audio clips to %s", config.clips_dir)
+    try:
+        listen(microphone(config.audio.device), classify, config, store, notifier, args.calibrate)
+    except KeyboardInterrupt:
+        log.info("stopped")
+    finally:
+        notifier.close()
+        store.close()
+
+
+def cmd_today(args, config: Config) -> None:
+    now = datetime.now().astimezone()
+    store = Store(config.database)
+    since, until = day_bounds(now)
+    bouts = store.bouts(since, until)
+    print(summary(bouts, store.listened(since, until)))
+    for bout in bouts:
+        print(line(bout))
+
+
+def cmd_week(args, config: Config) -> None:
+    now = datetime.now().astimezone()
+    store = Store(config.database)
+    for days_ago in range(6, -1, -1):
+        since, until = day_bounds(now - timedelta(days=days_ago))
+        day = datetime.fromtimestamp(since).strftime("%a %d %b")
+        print(f"{day}  {summary(store.bouts(since, until), store.listened(since, until))}")
+
+
+def cmd_analyze(args, config: Config) -> None:
+    download_model()
+    classify = Classifier()
+    tracker = BoutTracker(config.detection)
+    bouts, best, length = [], 0.0, 0.0
+    windows = audio_file(args.file)
+    for window in windows:
+        score = classify(window.samples).score
+        best, length = max(best, score), window.end
+        bouts += [
+            c.bout for c in tracker.update(window.start, window.end, score) if c.kind == "ended"
+        ]
+    bouts += [c.bout for c in tracker.finish()]
+    print(
+        f"{plural(len(bouts), 'bout')} in {span(length)}, highest score {best:.2f} "
+        f"(threshold {config.detection.threshold:.2f})"
+    )
+    for bout in bouts:
+        at = f"{int(bout.start) // 60}:{int(bout.start) % 60:02}"
+        print(f"  at {at}  {details(bout)}")
+
+
+def cmd_calibration(args, config: Config) -> None:
+    store = Store(config.database)
+    if args.clear:
+        store.clear_calibration()
+        print("Calibration data deleted.")
+        return
+    rows = store.calibration()
+    if not rows:
+        print("No calibration data yet. Run `barklog run --calibrate` for a day first.")
+        return
+    print("Bouts you would have logged at each threshold:")
+    for threshold in (0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7):
+        mark = "  <- current" if abs(threshold - config.detection.threshold) < 1e-6 else ""
+        print(f"  {threshold:.2f}  {len(replay(rows, config.detection, threshold))}{mark}")
+    print("\nCandidates, highest score first. Which of these were really your dog?")
+    candidates = sorted(replay(rows, config.detection, 0.1), key=lambda b: -b.peak)
+    for bout in candidates[:40]:
+        inside = [r for r in rows if bout.start <= r[0] <= bout.end]
+        label = max(inside, key=lambda r: r[2])[3]
+        when = datetime.fromtimestamp(bout.start).strftime("%a %H:%M:%S")
+        print(f"  {when}  {bout.peak:.2f}  {span(bout.duration):>9}  sounded most like: {label}")
+
+
+def cmd_devices(args, config: Config) -> None:
+    print(list_devices())
+
+
+def cmd_test_notify(args, config: Config) -> int:
+    from .notify import Notifier
+
+    results = Notifier(config).send_test()
+    if not results:
+        print("Neither notify.ntfy_url nor notify.webhook_url is set.")
+        return 1
+    for host, ok in results:
+        print(f"{host}: {'sent' if ok else 'FAILED'}")
+    return 0 if all(ok for _, ok in results) else 1
+
+
+def cmd_download_model(args, config: Config) -> None:
+    print(download_model())
+
+
+COMMANDS = {
+    "run": cmd_run,
+    "today": cmd_today,
+    "week": cmd_week,
+    "analyze": cmd_analyze,
+    "calibration": cmd_calibration,
+    "devices": cmd_devices,
+    "test-notify": cmd_test_notify,
+    "download-model": cmd_download_model,
+}
+
+
+def replay(rows, settings: Detection, threshold: float) -> list[Bout]:
+    """Run stored calibration scores through the tracker at another threshold."""
+    release = min(settings.release, threshold)
+    tracker = BoutTracker(Detection(threshold, release, settings.min_windows, settings.merge_gap))
+    hop = HOP / SAMPLE_RATE
+    changes, previous = [], None
+    for start, end, score, _ in rows:
+        if previous is not None and start - previous > 1.5 * hop:
+            # Scores under the calibration floor are not stored: put one back.
+            changes += tracker.update(previous + hop, previous + hop + end - start, 0.0)
+        changes += tracker.update(start, end, score)
+        previous = start
+    changes += tracker.finish()
+    return [c.bout for c in changes if c.kind == "ended"]
+
+
+def day_bounds(day: datetime) -> tuple[float, float]:
+    """Local midnight to midnight, right on daylight saving days too."""
+    midnight = datetime(day.year, day.month, day.day)
+    return midnight.timestamp(), (midnight + timedelta(days=1)).timestamp()
+
+
+def summary(bouts: list[Bout], listened: float) -> str:
+    if not listened and not bouts:
+        return "Not listening, so no data."
+    heard = f"listened for {span(listened)}"
+    if not bouts:
+        return f"Quiet, {heard}."
+    total = sum(b.duration for b in bouts)
+    longest = max(bouts, key=lambda b: b.duration)
+    return (
+        f"Barked {len(bouts)}×, {span(total)} in total, "
+        f"longest {span(longest.duration)} at {clock(longest.start)}, {heard}."
+    )
+
+
+def line(bout: Bout) -> str:
+    return f"  {clock(bout.start)}  {details(bout)}"
+
+
+def details(bout: Bout) -> str:
+    return f"{span(bout.duration):>9}  {plural(bout.bursts, 'burst'):>10}  peak {bout.peak:.2f}"
+
+
+def plural(n: int, word: str) -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def clock(t: float) -> str:
+    return datetime.fromtimestamp(t).strftime("%H:%M")
+
+
+def span(seconds: float) -> str:
+    seconds = round(seconds)
+    if seconds < 60:
+        return f"{seconds} s"
+    minutes, rest = divmod(seconds, 60)
+    if minutes < 60:
+        return f"{minutes} min {rest} s" if rest and minutes < 10 else f"{minutes} min"
+    return f"{minutes // 60} h {minutes % 60} min"
+
+
+if __name__ == "__main__":
+    sys.exit(main())

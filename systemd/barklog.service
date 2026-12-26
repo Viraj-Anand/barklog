@@ -1,0 +1,24 @@
+# Template: install.sh fills in @USER@ and @HOME@.
+[Unit]
+Description=Bark logger
+Documentation=https://github.com/jannelaiho/barklog
+Wants=time-sync.target
+After=time-sync.target sound.target network.target
+# Keep trying for as long as the microphone is unplugged.
+StartLimitIntervalSec=0
+
+[Service]
+User=@USER@
+SupplementaryGroups=audio
+ExecStart=@HOME@/.local/share/barklog/venv/bin/barklog run
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+# Add your own folder here if you move the database or the clips.
+ReadWritePaths=@HOME@/.local/share/barklog
+
+[Install]
+WantedBy=multi-user.target
