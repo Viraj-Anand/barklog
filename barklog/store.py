@@ -126,4 +126,10 @@ class Store:
 
     def clear_calibration(self) -> None:
         self.db.execute("DELETE FROM calibration")
-        self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # it may still hold the rows
+        # The write-ahead file may still hold the rows, and cannot be emptied mid-read.
+        busy = self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+        if busy:
+            raise StoreError(
+                "traces of the calibration data remain on disk, because another program is "
+                "reading the database. Close it and run this again."
+            )

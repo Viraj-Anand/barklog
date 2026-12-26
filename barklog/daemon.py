@@ -57,11 +57,15 @@ class ClipRecorder:
         if self._clip is None:
             return
         clip, self._clip = self._clip, None
-        self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         name = datetime.fromtimestamp(bout.start).strftime("bark-%Y%m%d-%H%M%S.wav")
         path = self.folder / name
-        path.touch(mode=0o600)
-        write_wav(path, np.concatenate(clip))
+        try:
+            self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+            path.touch(mode=0o600)
+            write_wav(path, np.concatenate(clip))
+        except OSError as e:
+            # Keep listening. The file name holds the time of the bark, so leave it out.
+            log.error("could not save a clip to %s: %s", self.folder, e.strerror)
 
 
 def listen(

@@ -1,3 +1,4 @@
+import sqlite3
 import stat
 from datetime import datetime, timedelta
 
@@ -167,3 +168,22 @@ def test_only_one_logger_at_a_time(home):
     first.lock()
     with pytest.raises(StoreError):
         second.lock()
+
+
+def test_clear_calibration_admits_when_traces_remain(home, capsys):
+    path = configuration.Config().database
+    store = Store(path)
+    store.add_calibration(1000, 1001, 0.8, "SecretLabel")
+    reader = sqlite3.connect(path, isolation_level=None)
+    reader.execute("BEGIN")
+    reader.execute("SELECT * FROM calibration").fetchall()
+
+    store.db.execute("PRAGMA busy_timeout = 50")
+    with pytest.raises(StoreError, match="traces"):
+        store.clear_calibration()
+    reader.close()
+
+    assert cli.main(["calibration", "--clear"]) == 0
+    assert "deleted" in capsys.readouterr().out
+    files = path.parent.glob("barklog.db*")
+    assert all(b"SecretLabel" not in f.read_bytes() for f in files)
