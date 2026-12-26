@@ -109,7 +109,7 @@ def listen(
             # stop counting it as listening, back to where it began.
             if window.samples.any():
                 muted_since = None
-            elif muted_since is None:
+            elif muted_since is None or window.start < muted_since:  # or clock set back
                 muted_since = window.start
             elif window.end - muted_since >= SILENCE_WARNING_SECONDS:
                 if session is not None:

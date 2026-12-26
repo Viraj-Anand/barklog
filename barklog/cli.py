@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import logging
 import signal
+import sqlite3
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -41,7 +42,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         config = configuration.load(args.config)
         return COMMANDS[args.command](args, config) or 0
-    except (ConfigError, CaptureError, ModelError, RuntimeError) as e:
+    except (ConfigError, CaptureError, ModelError, RuntimeError, sqlite3.Error) as e:
         print(f"barklog: {e}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

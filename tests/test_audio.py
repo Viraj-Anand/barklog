@@ -163,6 +163,19 @@ def test_muted_microphone_is_not_listening(config):
     assert store.listened(0, 1000) == pytest.approx(100, abs=2)
 
 
+def test_clock_set_back_while_muted(config):
+    def windows():
+        for i in range(120):
+            yield Window(5000 + i * 0.5, np.full(WINDOW, 0.01, np.float32))
+        for i in range(20):
+            yield Window(5060 + i * 0.5, np.zeros(WINDOW, np.float32))
+        for i in range(200):
+            yield Window(1470 + i * 0.5, np.zeros(WINDOW, np.float32))
+
+    store = run(config, windows(), lambda _: Result(0, "Silence"))
+    assert store.listened(0, 10_000) == pytest.approx(70, abs=2)
+
+
 def test_damaged_model_is_replaced(tmp_path, classify):
     path = tmp_path / "yamnet.tflite"
     path.write_bytes(b"")

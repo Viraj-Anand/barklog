@@ -31,6 +31,10 @@ you are done: `barklog calibration --clear`. Then `sudo systemctl start barklog`
 | Single clicks, doorbell, dishes | `min_windows = 2`. Very short single barks may then be missed. |
 | Crying baby, birds | Raise the threshold to 0.5 or 0.6. |
 
+If `barklog today` shows much less listening time than expected, the microphone may switch itself
+off in a quiet room. More than 30 seconds of exact digital silence counts as not listening. Barks
+are still caught.
+
 If barks are missed, move the microphone closer before you lower the threshold.
 
 ## Measured numbers

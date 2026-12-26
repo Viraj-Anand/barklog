@@ -126,3 +126,4 @@ class Store:
 
     def clear_calibration(self) -> None:
         self.db.execute("DELETE FROM calibration")
+        self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # it may still hold the rows
