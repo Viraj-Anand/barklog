@@ -180,3 +180,11 @@ def test_damaged_model_is_replaced(tmp_path, classify):
     path = tmp_path / "yamnet.tflite"
     path.write_bytes(b"")
     Classifier(download_model(path))
+
+
+def test_unwritable_clips_folder_does_not_stop_the_logger(config, classify, tmp_path, caplog):
+    (tmp_path / "clips").write_text("a file where the folder should be")
+    config.storage.save_clips = True
+    store = run(config, audio_file(day_with_a_dog(tmp_path), start=1000), classify)
+    assert len(store.bouts(0, 1e10)) == 2
+    assert "could not save a clip" in caplog.text and "bark-" not in caplog.text

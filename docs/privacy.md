@@ -17,10 +17,10 @@ rm ~/.local/share/barklog/barklog.db*
 sudo systemctl start barklog
 ```
 
-The system journal gets starts, stops and problems, never a bark by name. Some problems still
-hint at when there was sound: a push that failed or was dropped, and the warning about a silent
-microphone, which comes about 30 seconds after the last sound. If you run `barklog run` in a
-terminal yourself, it shows barks there.
+The system journal gets starts, stops and problems. Barks are not logged there, but the time of
+a problem can hint at one: for example when a push, a clip or the log itself could not be
+written, or when the warning about a silent microphone comes about 30 seconds after the last
+sound. If you run `barklog run` in a terminal yourself, it shows barks there.
 
 ## Only if you turn it on
 
