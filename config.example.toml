@@ -1,0 +1,28 @@
+# Copy to ~/.config/barklog/config.toml. Every setting is optional; these are the defaults.
+
+[audio]
+device = ""            # name, part of a name, or number from `barklog devices`
+
+[detection]
+threshold = 0.4        # a bark starts at this score. Lower catches more, and more mistakes.
+release = 0.2          # a bark lasts until the score drops below this
+min_windows = 1        # 2 ignores sounds that show up in only one half-second step
+merge_gap = 10         # seconds of quiet that end a bout
+
+[storage]
+database = ""          # default ~/.local/share/barklog/barklog.db
+save_clips = false     # true saves AUDIO of every bout. Read docs/privacy.md first.
+clips_dir = ""         # default ~/.local/share/barklog/clips
+
+[notify]
+ntfy_url = ""          # e.g. "https://ntfy.sh/a-long-random-topic-name"
+webhook_url = ""       # gets a JSON POST
+min_interval = 900     # at most one push per this many seconds
+
+[mqtt]
+host = ""              # setting this turns MQTT on
+port = 1883
+username = ""
+password = ""
+topic = "barklog"
+ha_discovery = true    # shows up in Home Assistant by itself
