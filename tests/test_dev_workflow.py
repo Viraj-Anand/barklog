@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import importlib.machinery
 import importlib.util
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -35,6 +37,13 @@ def load() -> ModuleType:
 flow = load()
 
 
+@pytest.fixture(autouse=True)
+def made_up_commits(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Most tests use commits that don't exist, so git can't compare them."""
+    if "repo" not in request.fixturenames:
+        monkeypatch.setattr(flow, "covers", lambda seen, head: seen == head)
+
+
 def review(verdict: str, commit: str = HEAD, at: str = "1", who: str = "OWNER") -> dict[str, Any]:
     return {
         "commit_id": commit,
@@ -58,6 +67,7 @@ def problems(**change: Any) -> list[str]:
     """What stops a pull request that is ready except for `change`."""
     pull = {
         "state": "open",
+        "title": "fix: a thing",
         "draft": False,
         "body": "Closes #3",
         "base": {"ref": "main"},
@@ -74,6 +84,7 @@ def problems(**change: Any) -> list[str]:
         "behind": 0,
         "files": ["README.md"],
         "approved": None,
+        "broken": None,
     }
     facts.update(change)
     result: list[str] = flow.merge_problems(pull, **facts)
@@ -92,6 +103,9 @@ def test_ready_pull_request_has_no_problems() -> None:
         ({"pull": {"body": "No issue here"}}, "names no issue"),
         ({"pull": {"body": None}}, "names no issue"),
         ({"pull": {"base": {"ref": "other"}}}, "targets other"),
+        ({"pull": {"title": "Fix a thing"}}, "must look like"),
+        ({"broken": 9}, "see issue #9"),
+        ({"broken": 9, "pull": {"body": "Closes #3, related to #99"}}, "see issue #9"),
         ({"behind": 2}, "2 commit(s) behind"),
         ({"reviews": []}, "No independent review"),
         ({"reviews": [review(flow.CLEAN, commit=OLD)]}, "No independent review"),
@@ -110,8 +124,9 @@ def test_ready_pull_request_has_no_problems() -> None:
         ({"trial_email": None}, "still working out"),
         ({"pull": {"mergeable": None}}, "still working out"),
         ({"pull": {"mergeable": False}}, "conflicts with main"),
-        ({"approved": OLD}, "ask the owner again"),
-        ({"approved": HEAD[:9]}, "Give the full id"),
+        ({"approved": OLD}, "is a different change"),
+        ({"approved": HEAD[:9]}, "the full id"),
+        ({"approved": "HEAD"}, "the full id"),
         ({"pull": {"mergeable": False}, "trial_email": None}, "conflicts with main"),
         ({"commits": [commit("person@example.com")]}, "not no-reply"),
         ({"pull": {"author_association": "CONTRIBUTOR"}}, "outside the project"),
@@ -137,6 +152,7 @@ def test_moving_a_guarded_file_away_still_needs_the_owner(monkeypatch: pytest.Mo
     answers = {
         "pulls/5": {
             "state": "open",
+            "title": "fix: a thing",
             "draft": False,
             "body": "Closes #3",
             "base": {"ref": "main"},
@@ -152,10 +168,12 @@ def test_moving_a_guarded_file_away_still_needs_the_owner(monkeypatch: pytest.Mo
         "pulls/5/files": [{"filename": "old.yml", "previous_filename": ".github/workflows/c.yml"}],
         "pulls/5/reviews": [review(flow.CLEAN)],
         f"commits/{HEAD}/check-runs": ci(),
+        "issues?state=open&labels=p1": [],
         "pulls/5/commits": [commit("noreply@anthropic.com")],
     }
     monkeypatch.setattr(flow, "api", lambda path: answers[path])
     monkeypatch.setattr(flow, "api_all", lambda path, key=None: lists[path])
+    monkeypatch.setattr(flow, "fetch", lambda head: None)
     with pytest.raises(flow.Refused, match="Ask the owner"):
         flow.cmd_merge(flow.parser().parse_args(["merge", "5"]))
 
@@ -267,3 +285,434 @@ def test_missing_section_is_refused(tmp_path: Path) -> None:
 def test_issue_needs_type_and_priority() -> None:
     with pytest.raises(SystemExit):
         flow.parser().parse_args(["issue", "--title", "T", "--body-file", "f"])
+
+
+def test_repair_of_main_may_merge_while_main_is_broken() -> None:
+    assert problems(broken=9, pull={"body": "Related to #9"}) == []
+    # Closing it at the merge would come before the checks have passed.
+    assert "not 'Closes'" in problems(broken=9, pull={"body": "Closes #9"})[0]
+
+
+class Repository:
+    """A real repository with its own origin, and a topic branch that edits one of two twins."""
+
+    TWINS = "def one():\n    a = 1\n    b = 2\n    c = 3\n    return a\n\n\n"
+    TWINS += "def two():\n    a = 1\n    b = 2\n    c = 3\n    return a\n"
+
+    def __init__(self, folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.origin, self.work = folder / "origin", folder / "work"
+        flow.run("git", "init", "-q", "--bare", "-b", "main", str(self.origin))
+        # As on GitHub, a commit can be fetched by its id after its branch has moved on.
+        flow.run("git", "-C", str(self.origin), "config", "uploadpack.allowAnySHA1InWant", "true")
+        flow.run("git", "clone", "-q", str(self.origin), str(self.work))
+        monkeypatch.chdir(self.work)
+        for key, value in {"name": "t", "email": "noreply@github.com"}.items():
+            flow.git("config", f"user.{key}", value)
+        flow.git("switch", "-q", "-C", "main")
+        self.main = self.commit({"code.py": self.TWINS.encode(), "other.txt": b"1\n"})
+        flow.git("push", "-q", "origin", "main")
+        flow.git("switch", "-q", "-c", "topic")
+        self.edited = self.TWINS.replace("b = 2", "b = 4", 1)
+        self.seen = self.commit({"code.py": self.edited.encode()})
+
+    def commit(self, files: dict[str, bytes]) -> str:
+        for name, content in files.items():
+            Path(name).write_bytes(content)
+        flow.git("add", ".")
+        flow.git("commit", "-q", "-m", "x")
+        return str(flow.git("rev-parse", "HEAD"))
+
+    def move_main(self, files: dict[str, bytes]) -> None:
+        flow.git("switch", "-q", "main")
+        self.commit(files)
+        flow.git("push", "-q", "origin", "main")
+        flow.git("switch", "-q", "topic")
+
+
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Repository:
+    return Repository(tmp_path, monkeypatch)
+
+
+def test_newer_main_keeps_the_review(repo: Repository) -> None:
+    # Also right above the edit, where the text around it differs afterwards.
+    nearby = "# new\n" + repo.TWINS.replace("def one", "def uno", 1)
+    repo.move_main({"other.txt": b"2\n", "code.py": nearby.encode()})
+    flow.git("merge", "-q", "--no-edit", "main")
+    head = flow.git("rev-parse", "HEAD")
+    assert head != repo.seen
+    assert flow.covers(repo.seen, head)
+    old = review(flow.CLEAN, commit=repo.seen)
+    assert flow.latest_verdict([old], head) == flow.CLEAN
+    newer = review(flow.BLOCKING, commit=head, at="2")
+    assert flow.latest_verdict([old, newer], head) == flow.BLOCKING
+
+
+@pytest.mark.parametrize("case", ["edit", "hidden", "moved", "line ends", "not text", "mode"])
+def test_any_other_edit_ends_the_review(case: str, repo: Repository) -> None:
+    contents = {
+        "edit": repo.edited.replace("c = 3", "c = 5", 1).encode(),
+        # A bare carriage return is a line break to Python, but not to git.
+        "hidden": repo.edited.replace("b = 4", "b = 4\rindex = print('hidden')", 1).encode(),
+        "moved": repo.TWINS.replace("b = 2", "b = 4").replace("b = 4", "b = 2", 1).encode(),
+        "line ends": repo.edited.replace("\n", "\r\n").encode(),
+        "not text": repo.edited.encode() + b"# \xff\n",
+    }
+    if case == "mode":
+        flow.git("update-index", "--chmod=+x", "code.py")
+        flow.git("commit", "-q", "-m", "x")
+        head = flow.git("rev-parse", "HEAD")
+    else:
+        head = repo.commit({"code.py": contents[case]})
+    assert not flow.covers(repo.seen, head)
+
+
+def test_edit_hidden_in_a_merge_of_main_ends_the_review(repo: Repository) -> None:
+    repo.move_main({"other.txt": b"2\n"})
+    flow.git("merge", "-q", "--no-commit", "main")
+    head = repo.commit({"other.txt": b"3\n"})
+    assert not flow.covers(repo.seen, head)
+
+
+def test_conflict_solved_by_hand_ends_the_review(repo: Repository) -> None:
+    repo.move_main({"code.py": repo.TWINS.replace("b = 2", "b = 9", 1).encode()})
+    with pytest.raises(flow.Refused):
+        flow.git("merge", "-q", "main")
+    head = repo.commit({"code.py": repo.edited.encode()})
+    assert not flow.covers(repo.seen, head)
+
+
+def test_reviewed_commit_and_newest_main_are_fetched(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    flow.git("push", "-q", "origin", "topic")
+    other = repo.work.parent / "other"
+    flow.git("clone", "-q", "--single-branch", "-b", "main", f"file://{repo.origin}", str(other))
+    repo.move_main({"other.txt": b"2\n"})
+    # The branch was redone on the newer main, so the reviewed commit is no part of it.
+    flow.git("reset", "-q", "--hard", "main")
+    head = repo.commit({"code.py": repo.edited.encode()})
+    flow.git("push", "-q", "--force", "origin", "topic")
+    monkeypatch.chdir(other)
+    flow.fetch(head)
+    with pytest.raises(flow.Refused):
+        flow.git("cat-file", "-e", repo.seen)  # not here yet, so covers has to fetch it
+    assert flow.covers(repo.seen, head)
+
+
+def test_failure_to_compare_never_falls_back_to_an_older_verdict(repo: Repository) -> None:
+    older = review(flow.CLEAN, commit=repo.seen, at="1")
+    lost = review(flow.BLOCKING, commit=OLD, at="2")
+    head = repo.commit({"other.txt": b"2\n"})
+    with pytest.raises(flow.Refused, match="fetch"):
+        flow.latest_verdict([older, lost], head)
+
+
+def test_git_too_old_to_compare_says_so(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+    head = repo.commit({"other.txt": b"2\n"})
+    monkeypatch.setattr(
+        flow, "attempt", lambda *args: subprocess.CompletedProcess(args, 129, "", "usage")
+    )
+    monkeypatch.setattr(flow, "git", lambda *args: "x")
+    with pytest.raises(flow.Refused, match="can't compare"):
+        flow.covers(repo.seen, head)
+
+
+def test_conflict_in_a_file_with_an_odd_name_is_a_plain_no(repo: Repository) -> None:
+    name = os.fsdecode(b"odd-\xff.txt")
+    seen = repo.commit({name: b"mine\n"})
+    flow.git("push", "-q", "origin", "topic")
+    repo.move_main({name: b"theirs\n"})
+    with pytest.raises(flow.Refused):
+        flow.git("merge", "-q", "main")
+    head = repo.commit({name: b"both\n"})
+    assert not flow.covers(seen, head)
+
+
+@pytest.mark.parametrize(
+    ("text", "opened"),
+    [("Closes #3", True), ("Related to #3", True), ("Closes #33", False), ("Nothing", False)],
+)
+def test_pull_request_that_opens_also_passes_the_issue_rule_of_merge(
+    text: str, opened: bool, repo: Repository, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    body = tmp_path / "pr.md"
+    body.write_text(f"{text}\n" + "".join(f"{part}\nWritten.\n" for part in flow.PR_HEADINGS))
+    writes = []
+
+    def api(path: str, method: str = "GET", payload: Any = None) -> Any:
+        if method != "GET":
+            writes.append(payload)
+        return {"state": "open", "number": 5, "html_url": "link"}
+
+    monkeypatch.setattr(flow, "api", api)
+    monkeypatch.setattr(flow, "api_all", lambda path, key=None: [])
+    arguments = ["pr", "--issue", "3", "--title", "fix: a thing", "--body-file", str(body)]
+    assert flow.main(arguments) == (0 if opened else 1)
+    assert bool(writes) == opened
+    if opened:
+        assert writes[0]["draft"] and writes[0]["head"] == "topic"
+        assert problems(pull={"body": writes[0]["body"]}) == []
+
+
+@pytest.mark.parametrize(
+    ("email", "issue", "expected"),
+    [
+        ("person@example.com", "open", "not no-reply"),
+        ("noreply@github.com", "closed", "is closed"),
+    ],
+)
+def test_pull_request_is_refused_before_anything_is_pushed(
+    email: str,
+    issue: str,
+    expected: str,
+    repo: Repository,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    flow.git("config", "user.email", email)
+    repo.commit({"other.txt": b"2\n"})
+    body = tmp_path / "pr.md"
+    body.write_text("Closes #3\n" + "".join(f"{part}\nWritten.\n" for part in flow.PR_HEADINGS))
+    monkeypatch.setattr(flow, "api", lambda path: {"state": issue})
+    arguments = ["pr", "--issue", "3", "--title", "fix: a thing", "--body-file", str(body)]
+    assert flow.main(arguments) == 1
+    assert expected in capsys.readouterr().err
+    assert flow.git("ls-remote", "--heads", "origin", "topic") == ""
+
+
+def comment(text: str, who: str = "OWNER") -> dict[str, Any]:
+    return {"body": f"{text}{flow.FOOTER}", "author_association": who}
+
+
+@pytest.mark.parametrize(
+    ("comments", "holder"),
+    [
+        ([], None),
+        ([comment("CLAIM a"), comment("CLAIM b")], "a"),
+        ([comment("CLAIM a"), comment("CLAIM b"), comment("RELEASE a")], "b"),
+        ([comment("CLAIM a"), comment("RELEASE a"), comment("CLAIM b"), comment("CLAIM a")], "b"),
+        ([comment("CLAIM a", who="NONE"), comment("CLAIM b")], "b"),
+        ([comment("CLAIM a"), comment("RELEASE a", who="NONE")], "a"),
+        ([comment("I claim that this is wrong")], None),
+    ],
+)
+def test_oldest_open_claim_holds_the_issue(
+    comments: list[dict[str, Any]], holder: str | None
+) -> None:
+    assert flow.claim_holder(comments) == holder
+
+
+class GitHub:
+    """Answers the calls a command makes, and keeps what it wrote."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, issues: list[dict[str, Any]]) -> None:
+        self.issues, self.comments, self.pulls = issues, [comment("CLAIM first")], []
+        self.writes: list[tuple[str, str, Any]] = []
+        monkeypatch.setattr(flow, "api", self.api)
+        monkeypatch.setattr(flow, "api_all", self.api_all)
+
+    def api(self, path: str, method: str = "GET", payload: Any = None) -> Any:
+        if method != "GET":
+            self.writes.append((method, path, payload))
+            if path.endswith("/comments"):
+                self.comments.append({"body": payload["body"], "author_association": "OWNER"})
+        return {"state": "open", "number": 7, "sha": HEAD}
+
+    def api_all(self, path: str, key: str | None = None) -> list[Any]:
+        if path.endswith("/comments"):
+            return self.comments
+        return self.pulls if path.startswith("pulls") else self.issues
+
+
+def test_closed_issue_cannot_be_claimed(monkeypatch: pytest.MonkeyPatch) -> None:
+    hub = GitHub(monkeypatch, [])
+    monkeypatch.setattr(flow, "api", lambda path: {"state": "closed"})
+    with pytest.raises(flow.Refused, match="is closed"):
+        flow.cmd_claim(flow.parser().parse_args(["claim", "3", "--branch", "mine"]))
+    assert hub.writes == []
+
+
+@pytest.mark.parametrize(
+    ("who", "branch", "refused"),
+    [("OWNER", "other", True), ("NONE", "other", False), ("OWNER", "mine", False)],
+)
+def test_only_another_pull_request_of_ours_takes_an_issue(
+    who: str, branch: str, refused: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub = GitHub(monkeypatch, [])
+    hub.comments = []
+    pull = {"number": 6, "body": "Closes #3", "head": {"ref": branch}, "author_association": who}
+    hub.pulls = [pull]
+    args = flow.parser().parse_args(["claim", "3", "--branch", "mine"])
+    if refused:
+        with pytest.raises(flow.Refused, match="#6 already covers it"):
+            flow.cmd_claim(args)
+    else:
+        assert flow.cmd_claim(args) == "Issue #3 is yours."
+
+
+def test_claiming_a_taken_issue_is_refused_and_leaves_no_claim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hub = GitHub(monkeypatch, [])
+    with pytest.raises(flow.Refused, match="already taken by first"):
+        flow.cmd_claim(flow.parser().parse_args(["claim", "3", "--branch", "second"]))
+    flow.cmd_claim(flow.parser().parse_args(["claim", "3", "--branch", "first", "--release"]))
+    assert flow.claim_holder(hub.comments) is None
+
+
+def urgent(number: int, who: str, access: str = "NONE") -> dict[str, Any]:
+    return {
+        "title": flow.BROKEN_MAIN,
+        "number": number,
+        "user": {"login": who},
+        "author_association": access,
+    }
+
+
+@pytest.mark.parametrize(
+    ("result", "issue_open", "expected"),
+    [
+        ("failure", False, [("POST", "issues")]),
+        ("failure", True, [("POST", "issues/9/comments")]),
+        ("success", True, [("POST", "issues/9/comments"), ("PATCH", "issues/9")]),
+        ("success", False, []),
+        ("cancelled", False, [("POST", "issues")]),
+        ("skipped", True, []),
+    ],
+)
+def test_one_issue_follows_the_checks_on_main(
+    result: str, issue_open: bool, expected: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("GITHUB_SERVER_URL", "GITHUB_REPOSITORY", "GITHUB_RUN_ID"):
+        monkeypatch.setenv(name, "x")
+    monkeypatch.setenv("GITHUB_SHA", HEAD)
+    issues = [urgent(8, who="stranger")]
+    issues += [urgent(9, who=flow.CI_USER)] if issue_open else []
+    hub = GitHub(monkeypatch, issues)
+    flow.cmd_report(flow.parser().parse_args(["report", "--result", result]))
+    assert [(method, path) for method, path, _ in hub.writes] == expected
+    if expected == [("POST", "issues")]:
+        # Without this label and title the next run and the merge check wouldn't find it.
+        assert "p1" in hub.writes[0][2]["labels"]
+        assert hub.writes[0][2]["title"] == flow.BROKEN_MAIN
+    if len(expected) == 2:
+        assert hub.writes[1][2] == {"state": "closed"}
+
+
+def test_urgent_issue_filed_by_the_owner_counts_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    GitHub(monkeypatch, [urgent(9, who="someone", access="OWNER")])
+    assert flow.broken_main_issue() == 9
+
+
+def test_rerun_of_an_old_commit_reports_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("GITHUB_SERVER_URL", "GITHUB_REPOSITORY", "GITHUB_RUN_ID"):
+        monkeypatch.setenv(name, "x")
+    monkeypatch.setenv("GITHUB_SHA", OLD)
+    hub = GitHub(monkeypatch, [urgent(9, who=flow.CI_USER)])
+    for result in ("success", "failure"):
+        flow.cmd_report(flow.parser().parse_args(["report", "--result", result]))
+    assert hub.writes == []
+
+
+@pytest.mark.parametrize(
+    ("checks", "state"),
+    [
+        (ci(), "green"),
+        ([], "waiting"),
+        (ci()[:1], "waiting"),
+        (ci("in_progress", None), "waiting"),
+        (ci()[:1] + ci(conclusion="failure")[1:], "red"),
+        (ci(conclusion="cancelled"), "cancelled"),
+        (ci()[:1] + ci(conclusion="skipped")[1:], "waiting"),
+    ],
+)
+def test_state_of_main(checks: list[dict[str, Any]], state: str) -> None:
+    assert flow.checks_state(checks) == state
+
+
+@pytest.mark.parametrize(
+    ("newest", "conclusion", "expected"),
+    [
+        (HEAD, "success", "pass"),
+        (OLD, "cancelled", "newer merge replaced"),
+        (HEAD, "cancelled", "FAILED"),
+        (HEAD, "failure", "FAILED"),
+        (HEAD, None, "no result yet"),
+    ],
+)
+def test_waiting_for_main(
+    newest: str, conclusion: str | None, expected: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answers = [flow.Refused("no network"), ci(conclusion=conclusion)]
+
+    def api_all(path: str, key: str | None = None) -> list[Any]:
+        answer = answers.pop(0) if len(answers) > 1 else answers[0]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(flow, "api_all", api_all)
+    monkeypatch.setattr(flow, "api", lambda path: {"sha": newest})
+    try:
+        said = flow.wait_for_main(HEAD, tries=3, pause=0)
+    except flow.MainBroken as broken:
+        said = str(broken)
+    assert expected in said
+
+
+def test_merge_looks_at_the_urgent_issue_and_waits_for_main(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pull = {
+        "state": "open",
+        "title": "fix: a thing",
+        "draft": False,
+        "body": "Closes #3",
+        "base": {"ref": "main"},
+        "head": {"sha": HEAD},
+        "author_association": "OWNER",
+        "mergeable": True,
+        "merge_commit_sha": "c1",
+    }
+    urgent_issues: list[Any] = [urgent(9, who=flow.CI_USER)]
+    writes = []
+
+    def api(path: str, method: str = "GET", payload: Any = None) -> Any:
+        if method != "GET":
+            writes.append((path, payload["sha"]))
+            return {"sha": OLD}
+        if path == "commits/c1":
+            return commit("noreply@github.com")
+        return {"behind_by": 0} if path.startswith("compare") else pull
+
+    def api_all(path: str, key: str | None = None) -> list[Any]:
+        if path.startswith("issues"):
+            return urgent_issues
+        if path.endswith("check-runs"):
+            return ci()
+        return [review(flow.CLEAN)] if path.endswith("reviews") else []
+
+    monkeypatch.setattr(flow, "api", api)
+    monkeypatch.setattr(flow, "api_all", api_all)
+    fetched: list[str] = []
+    monkeypatch.setattr(flow, "fetch", fetched.append)
+    assert flow.main(["merge", "5"]) == 1
+    assert "see issue #9" in capsys.readouterr().err
+    assert writes == []
+    assert fetched == [HEAD]
+    urgent_issues.clear()
+    assert flow.main(["merge", "5"]) == 0
+    assert writes == [("pulls/5/merge", HEAD)]
+    assert "The checks on main pass." in capsys.readouterr().out
+
+
+def test_broken_main_ends_the_merge_with_its_own_exit_code(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(flow, "api_all", lambda path, key=None: ci(conclusion="failure"))
+    monkeypatch.setattr(flow, "cmd_merge", lambda args: flow.wait_for_main(HEAD))
+    assert flow.main(["merge", "5"]) == 2
+    assert "FAILED after this merge" in capsys.readouterr().err
