@@ -69,9 +69,20 @@ scripts/dev/flow review 13 --commit <full id> --verdict clean --body-file review
 ```
 
 The verdict is `clean` or `blocking`. It stays valid when the branch only takes in a newer `main`
-without conflicts: the helper repeats that merge and compares every file. After a fix, the reviewer reads what changed and posts a
-new verdict. The author never writes one. Get a second review for changes to stored data
-or privacy.
+without conflicts: the helper repeats that merge and compares every file. After a fix, the
+reviewer reads what changed and posts a new verdict. The author never writes one.
+
+One blocking verdict stops the merge until the change is different, whatever other reviewers say
+about the same commit. Get a second review for changes to stored data or privacy.
+
+**A finding that was wrong,** or was only about the pull request's text and that is fixed: a new
+verdict doesn't help, because the commit is the same. The reviewer edits the blocking review, or a
+fresh reviewer does if the first one is gone. Never the author. Keep the finding, say why it no
+longer holds, and change the line to `Verdict: no blocking findings`:
+
+```
+gh api -X PUT repos/jannelaiho/barklog/pulls/13/reviews/<review id> -F body=@review.md
+```
 
 ## Merge
 
