@@ -9,8 +9,16 @@
 | Sent | Nothing. |
 | Fetched | The YAMNet model, once, from Google's servers. Nothing about you is in that request beyond what any download reveals, such as your IP address. |
 
-The log is `~/.local/share/barklog/barklog.db`, readable only by your user. Delete the file to
-delete everything.
+The log is `~/.local/share/barklog/barklog.db`, readable only by your user. To delete it all:
+
+```
+sudo systemctl stop barklog
+rm ~/.local/share/barklog/barklog.db*
+sudo systemctl start barklog
+```
+
+The system journal gets starts, stops and problems, but no barks. If you run `barklog run` in a
+terminal yourself, it does show them there.
 
 ## Only if you turn it on
 

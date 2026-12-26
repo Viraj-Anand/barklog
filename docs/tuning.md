@@ -14,7 +14,7 @@ barklog run --calibrate          # leave it running, stop with Ctrl+C
 barklog calibration
 ```
 
-This logs bouts as usual, plus every sound that looked even faintly like a dog. The report
+Over SSH, start it inside `tmux`, or it stops when you disconnect. This logs bouts as usual, plus every sound that looked even faintly like a dog. The report
 shows how many bouts each threshold would have given, and lists the candidates with their time
 and what else they sounded like. Mark the ones you know were your dog, and set
 `detection.threshold` between those and the rest.
