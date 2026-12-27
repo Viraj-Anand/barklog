@@ -54,3 +54,7 @@ The order of work is in [issue 20](https://github.com/jannelaiho/barklog/issues/
 - 2026-12-27: a pull request must pass on macOS, Windows and ARM Linux too, because the README names
   them. `scripts/dev/flow merge` checks this. GitHub's own protection of `main` still requires only
   the two x86 Linux checks, until the owner adds the others to it.
+- 2026-12-27: a bark needs two windows in a row at a low threshold, each window is scored with and
+  without its steady noise, and other animals are left out. It finds more barks in noise with fewer
+  false alarms, for up to twice the computing. The numbers and what else was tried are in
+  [tuning](tuning.md).
