@@ -156,8 +156,11 @@ def load(path: Path | None = None) -> Config:
     config = Config()
     if path is None:
         path = default_config_path()
-        if not path.exists():
-            return config
+        try:
+            if not path.exists():
+                return config
+        except OSError as e:  # a folder that may not be entered
+            raise ConfigError(f"cannot read {path}: {e.strerror}") from e
     try:
         with open(path, "rb") as f:
             raw = tomllib.load(f)
