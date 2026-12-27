@@ -294,3 +294,15 @@ def test_clear_calibration_admits_when_traces_remain(home, capsys):
     assert "deleted" in capsys.readouterr().out
     files = path.parent.glob("barklog.db*")
     assert all(b"SecretLabel" not in f.read_bytes() for f in files)
+
+
+def test_today_and_week_count_a_bout_over_midnight_on_both_days(home, capsys):
+    store = Store(configuration.Config().database)
+    midnight, _ = cli.day_bounds(datetime.now())
+    store.touch_session(store.start_session(midnight - 7200), midnight + 7200)
+    store.add_bout(Bout(midnight - 600, midnight + 1800, 0.9, 5))  # 23:50 to 00:30
+    cli.main(["today"])
+    assert capsys.readouterr().out.splitlines()[0].count("30 min in total, longest 30 min at 00:00") == 1
+    cli.main(["week"])
+    yesterday = capsys.readouterr().out.splitlines()[-2]
+    assert "10 min in total, longest 10 min at 23:50" in yesterday

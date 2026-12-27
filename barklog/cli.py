@@ -21,8 +21,10 @@ from .classify import HOP, SAMPLE_RATE, Classifier, ModelError, download_model
 from .config import Config, ConfigError, Detection
 from .daemon import CALIBRATION_FLOOR
 from .digest import (
+    LONGEST_BOUT,
     DigestSender,
     also_heard,
+    bouts_within,
     clock,
     day_bounds,
     digest,
@@ -141,11 +143,19 @@ def cmd_run(args, config: Config) -> None:
         store.close()
 
 
+def heard(store: Store, since: float, until: float):
+    """Like the digest: a bout over midnight counts on both days, each with its own part."""
+    return (
+        bouts_within(store.bouts(since - LONGEST_BOUT, until), since, until),
+        bouts_within(store.other_sounds(since - LONGEST_BOUT, until), since, until),
+    )
+
+
 def cmd_today(args, config: Config) -> None:
     now = datetime.now().astimezone()
     store = Store(config.database)
     since, until = day_bounds(now)
-    bouts, others = store.bouts(since, until), store.other_sounds(since, until)
+    bouts, others = heard(store, since, until)
     print(summary(bouts, others, store.listened(since, until)))
     for bout in in_order(bouts, others):
         print(f"  {clock(bout.start)}  {details(bout, named=bool(others))}")
@@ -157,7 +167,7 @@ def cmd_week(args, config: Config) -> None:
     for days_ago in range(6, -1, -1):
         since, until = day_bounds(now - timedelta(days=days_ago))
         day = datetime.fromtimestamp(since).strftime("%a %d %b")
-        bouts, others = store.bouts(since, until), store.other_sounds(since, until)
+        bouts, others = heard(store, since, until)
         print(f"{day}  {summary(bouts, others, store.listened(since, until))}")
 
 
