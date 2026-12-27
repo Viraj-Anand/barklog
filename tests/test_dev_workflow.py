@@ -119,8 +119,8 @@ def test_ready_pull_request_has_no_problems() -> None:
             {"checks": [{"name": "other", "status": "completed", "conclusion": "success"}]},
             "CI has not run",
         ),
-        ({"checks": ci()[:1] + ci("in_progress", None)[1:]}, "still running"),
-        ({"checks": ci()[:1] + ci(conclusion="failure")[1:]}, "ended as failure"),
+        ({"checks": ci()[:-1] + ci("in_progress", None)[-1:]}, "still running"),
+        ({"checks": ci()[:-1] + ci(conclusion="failure")[-1:]}, "ended as failure"),
         ({"trial_email": "person@example.com"}, "on the merge commit"),
         ({"trial_email": None}, "still working out"),
         ({"pull": {"mergeable": None}}, "still working out"),
@@ -218,7 +218,19 @@ def test_required_checks_are_the_jobs_ci_runs() -> None:
     versions = re.search(r"python: \[(.*)\]", workflow)
     assert versions is not None
     jobs = tuple(f"check ({v})" for v in re.findall(r"[\d.]+", versions.group(1)))
+    jobs += tuple(re.findall(r"- system: (.*)", workflow))
+    # A job without a name of its own goes by its id.
+    for job in re.split(r"^  (?=[\w-]+:$)", workflow.split("\njobs:\n")[1], flags=re.MULTILINE)[1:]:
+        if "matrix:" not in job and not job.startswith("report:"):
+            name = re.search(r"^    name: (.*)$", job, re.MULTILINE)
+            jobs += (name.group(1) if name else job.split(":")[0],)
     assert jobs == flow.REQUIRED_CHECKS
+
+
+def test_the_report_on_main_covers_every_job() -> None:
+    workflow = (ROOT / ".github/workflows/check.yml").read_text()
+    jobs = re.findall(r"^  ([\w-]+):$", workflow.split("\njobs:\n")[1], re.MULTILINE)
+    assert f"needs: [{', '.join(job for job in jobs if job != 'report')}]" in workflow
 
 
 @pytest.mark.parametrize(
@@ -310,6 +322,7 @@ class Repository:
         monkeypatch.chdir(self.work)
         for key, value in {"name": "t", "email": "noreply@github.com"}.items():
             flow.git("config", f"user.{key}", value)
+        flow.git("config", "core.autocrlf", "false")  # Git for Windows would hide new line ends
         flow.git("switch", "-q", "-C", "main")
         self.main = self.commit({"code.py": self.TWINS.encode(), "other.txt": b"1\n"})
         flow.git("push", "-q", "origin", "main")
@@ -576,7 +589,8 @@ def test_git_too_old_to_compare_says_so(repo: Repository, monkeypatch: pytest.Mo
 
 
 def test_conflict_in_a_file_with_an_odd_name_is_a_plain_no(repo: Repository) -> None:
-    name = os.fsdecode(b"odd-\xff.txt")
+    # Only Linux allows a name that isn't valid text.
+    name = os.fsdecode(b"odd-\xff.txt") if sys.platform == "linux" else "odd-\u00e9.txt"
     seen = repo.commit({name: b"mine\n"})
     flow.git("push", "-q", "origin", "topic")
     repo.move_main({name: b"theirs\n"})

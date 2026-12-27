@@ -1,5 +1,6 @@
 import sqlite3
 import stat
+import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -34,7 +35,8 @@ def test_store_round_trip_and_private_file(home):
     store.update_bout(row, bout)
     assert store.bouts(0, 200) == [bout]
     assert store.bouts(101, 200) == []
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    if sys.platform != "win32":  # there, access follows the folder, and the mode says nothing
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
 def test_listened_is_clipped_to_the_range(home):
@@ -165,6 +167,10 @@ def test_overlapping_sessions_count_once(home):
 def test_deleted_database_is_noticed(home):
     store = Store(home / "log.db")
     store.check_file()
+    if sys.platform == "win32":  # refuses to delete an open file, so there is nothing to notice
+        with pytest.raises(PermissionError):
+            (home / "log.db").unlink()
+        return
     (home / "log.db").unlink()
     with pytest.raises(StoreError):
         store.check_file()
@@ -174,7 +180,6 @@ def test_deleted_database_is_noticed(home):
 
 
 def test_only_one_logger_at_a_time(home):
-    pytest.importorskip("fcntl")
     first, second = Store(home / "log.db"), Store(home / "log.db")
     first.lock()
     with pytest.raises(StoreError):

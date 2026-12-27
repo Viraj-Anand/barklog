@@ -1,12 +1,14 @@
 """The real pipeline on real sound. Skipped if the model cannot be fetched."""
 
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from barklog import cli
-from barklog.capture import CaptureError, Decimator, Window, audio_file, write_wav
+from barklog.capture import CaptureError, Decimator, Window, audio_file, microphone, write_wav
 from barklog.classify import (
     HOP,
     SAMPLE_RATE,
@@ -194,6 +196,21 @@ def test_decimator_keeps_speech_band_and_removes_aliases(factor):
     assert level(10_000) < 0.01  # would fold back into the audible band
 
 
+def test_no_microphone_is_said_plainly(monkeypatch):
+    class PortAudioError(Exception):
+        pass
+
+    def nothing(device=None, **kwargs):
+        raise PortAudioError("Error querying device -1")
+
+    sd = SimpleNamespace(
+        PortAudioError=PortAudioError, query_devices=nothing, check_input_settings=nothing
+    )
+    monkeypatch.setitem(sys.modules, "sounddevice", sd)
+    with pytest.raises(CaptureError, match="no microphone found"):
+        next(microphone())
+
+
 def test_short_file_is_padded(tmp_path):
     write_wav(tmp_path / "short.wav", np.ones(100, np.float32) * 0.1)
     (window,) = audio_file(tmp_path / "short.wav")
@@ -211,7 +228,8 @@ def test_clip_stays_short_after_the_clock_is_set_back(tmp_path):
     recorder.ended(Bout(9_500, 9_501, 0.9))
     (clip,) = tmp_path.glob("*.wav")
     assert clip.stat().st_size < 4 * SAMPLE_RATE * 2
-    assert clip.stat().st_mode & 0o077 == 0
+    if sys.platform != "win32":  # there, access follows the folder, and the mode says nothing
+        assert clip.stat().st_mode & 0o077 == 0
 
 
 def test_muted_microphone_is_not_listening(config):

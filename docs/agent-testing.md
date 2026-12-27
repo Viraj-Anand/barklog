@@ -1,8 +1,12 @@
 # Testing
 
 `scripts/dev/check` runs format, lint, types, unit tests and a build. CI runs the same command
-on Python 3.11 and 3.13. It downloads the 4 MB YAMNet model once, because the sound tests skip
+on x86 Linux with Python 3.11 and 3.13, and on ARM Linux, macOS and Windows with one of them. It downloads the 4 MB YAMNet model once, because the sound tests skip
 themselves without it.
+
+CI also runs `scripts/dev/check-service` on ARM Linux. It installs barklog twice with `install.sh`,
+then starts, crashes and stops the service, without a microphone and with a pretend one that plays
+`dog.wav`. It changes the whole system, so it refuses to run outside CI.
 
 - A test counts only once you have seen it fail. Break the rule it guards, watch the test
   notice, put the rule back, and say in the pull request which rule and which test.

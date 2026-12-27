@@ -16,8 +16,9 @@ Barked 3×, 4 min 52 s in total, longest 4 min 10 s at 13:20, listened for 8 h 4
 a dead microphone look different.)
 
 **Status: early.** The code works end to end on recorded barks played through a simulated
-microphone on Linux. It has not yet run on a real Raspberry Pi, on macOS or
-Windows, or in a real flat.
+microphone on Linux. Every change is also tested on ARM Linux, macOS and Windows,
+on computers without a microphone. It has not yet run on a real Raspberry Pi, with a real
+microphone, or in a real flat.
 
 ## Try it without buying anything
 

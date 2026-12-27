@@ -131,6 +131,13 @@ def microphone(device: str | int = "") -> Iterator[Window]:
 
 def _pick_rate(sd, device) -> int:
     """16 kHz if the device takes it, else 48 or 32 kHz to be downsampled here."""
+    if device is None:
+        try:
+            sd.query_devices(kind="input")
+        except (sd.PortAudioError, ValueError) as e:
+            raise CaptureError(
+                f"no microphone found, is it plugged in? Try `barklog devices`. ({e})"
+            ) from e
     error = None
     for factor in (1, 3, 2):
         try:

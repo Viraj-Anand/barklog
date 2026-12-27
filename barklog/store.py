@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import sys
 from pathlib import Path
 
 from .events import Bout
@@ -63,13 +64,16 @@ class Store:
 
     def lock(self) -> None:
         """Make sure only one logger writes here. Released when the process ends."""
-        try:
-            import fcntl
-        except ImportError:
-            return  # Windows
         self._lock = os.open(f"{self.path}.lock", os.O_CREAT | os.O_RDWR, 0o600)
         try:
-            fcntl.flock(self._lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if sys.platform == "win32":
+                import msvcrt
+
+                msvcrt.locking(self._lock, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(self._lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             raise StoreError("another barklog is already listening, stop it first") from None
 

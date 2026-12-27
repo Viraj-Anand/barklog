@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Tries install.sh and the service on a throwaway Linux machine with systemd, as CI does.
+# It installs packages, a service and a pretend microphone, so never run it on your own computer.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+[ "${GITHUB_ACTIONS:-}" = true ] || { echo "This changes the whole system. Only CI runs it." >&2; exit 1; }
+
+barklog="$HOME/.local/bin/barklog"
+config="$HOME/.config/barklog/config.toml"
+
+step() { echo; echo "== $*"; }
+fail() {
+  echo "FAILED: $*" >&2
+  systemctl status barklog --no-pager >&2 || true
+  sudo journalctl -u barklog --no-pager -n 50 >&2
+  exit 1
+}
+# Look every second, for up to 40: systemd waits 10 between restarts.
+until_true() {
+  local what="$1"; shift
+  for _ in $(seq 40); do
+    if "$@"; then echo "ok: $what"; return; fi
+    sleep 1
+  done
+  fail "$what"
+}
+property() { systemctl show barklog --property "$1" --value; }
+# Reads all of the journal: with grep -q, pipefail would report the cut-off journalctl.
+in_journal() { sudo journalctl -u barklog -o cat --no-pager | grep -F -- "$1" >/dev/null; }
+restarted() { [ "$(property NRestarts)" -gt 0 ]; }
+# Straight from the log: `barklog today` would forget a bark from just before midnight.
+barks() {
+  python3 -c 'import sqlite3, sys
+print(sqlite3.connect(sys.argv[1]).execute("SELECT count(*) FROM bouts").fetchone()[0])' \
+    "$HOME/.local/share/barklog/barklog.db"
+}
+more_barks_than() { [ "$(barks)" -gt "$1" ]; }
+# Every start of a service gets its own id, so this ignores what earlier starts wrote.
+run_logged() { sudo journalctl "_SYSTEMD_INVOCATION_ID=$1" -o cat --no-pager | grep -F -- "$2" >/dev/null; }
+new_process() { local pid; pid="$(property MainPID)"; [ "$pid" != 0 ] && [ "$pid" != "$1" ]; }
+
+step "install on a clean machine"
+./install.sh
+systemctl is-enabled barklog
+
+step "without a microphone it says so and keeps trying"
+until_true "the journal names the problem" in_journal "barklog: no microphone found"
+until_true "systemd starts it again" restarted
+
+step "install again, and keep the settings"
+echo "# my own line" >> "$config"
+./install.sh
+grep -qx "# my own line" "$config" || fail "the second install replaced the settings"
+
+step "with a pretend microphone it logs a bark"
+# ALSA plays the recording as if it came from a microphone, and then silence.
+sudo tee /etc/asound.conf >/dev/null <<CONF
+pcm.!default {
+  type file
+  slave.pcm "null"
+  file /dev/null
+  infile /usr/local/share/barklog-dog.raw
+  format raw
+}
+CONF
+python3 - <<'PY' | sudo tee /usr/local/share/barklog-dog.raw >/dev/null
+import array, sys, wave
+with wave.open("tests/fixtures/dog.wav") as w:
+    pcm = array.array("h", w.readframes(w.getnframes()))
+array.array("f", (s / 32768 for s in pcm)).tofile(sys.stdout.buffer)
+PY
+sudo systemctl restart barklog
+until_true "the bark is in the log" more_barks_than 0
+"$barklog" today
+
+step "after a crash it starts again"
+pid="$(property MainPID)"
+[ "$pid" != 0 ] || fail "it is not running"
+sudo kill -KILL "$pid"
+before="$(barks)"
+until_true "a new process runs" new_process "$pid"
+# "INFO listening" comes before the microphone is opened, so only a new bark shows that it hears.
+until_true "it hears the dog again" more_barks_than "$before"
+
+step "it stops cleanly"
+last="$(property InvocationID)"
+sudo systemctl stop barklog
+[ "$(property ActiveState) $(property Result)" = "inactive success" ] || fail "it did not stop cleanly"
+until_true "it stopped by itself, not cut off" run_logged "$last" "INFO stopped"
+
+echo; echo "All service checks passed."
