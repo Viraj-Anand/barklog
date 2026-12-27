@@ -35,6 +35,19 @@ sound. If you run `barklog run` in a terminal yourself, it shows barks there.
   that nobody can guess, or your own server. The log then also stores for which days a digest was
   sent, and whether to ntfy or the webhook. If you delete the log after that time of day, the digest
   for yesterday is sent once more, without data.
+- **`barklog web`**: shows the log as a web page: every bout, when barklog was listening, and at
+  which hours your dog usually barks. That shows when your home may be empty. Only this computer can
+  open it, and only while the command runs. The link holds a random key, new each time, because
+  other users of the computer and web pages in your browser could otherwise reach it too. The page
+  loads nothing from the internet, and
+  the command stores nothing, except that it creates an empty log if there is none. Your browser keeps the link and the days you
+  looked at in its history, and sends them along if it syncs that. If you click the link in a
+  terminal, other users of the computer may see it for a moment in the list of running programs.
+- **`barklog web --lan`**: the same page, for other devices on your network too, such as your
+  phone. Anyone there who has the link can open it while the command runs, so give it only to people
+  you trust. The connection is not encrypted: someone who can listen in on your network, for example
+  on public Wi-Fi, can read the page and the key. If a VPN carries all traffic of this computer, the
+  page may be offered on the VPN's network instead of your home network.
 - **`--calibrate`**: also stores the time, dog score and most likely sound label (such as
   "Speech" or "Music") of every moment that looked faintly like a dog. Delete it with
   `barklog calibration --clear`.
