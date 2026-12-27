@@ -51,3 +51,6 @@ The order of work is in [issue 20](https://github.com/jannelaiho/barklog/issues/
 - 2026-12-27: a review stays valid after taking in a newer `main` only if repeating that merge gives
   exactly the same files. Comparing the text of the change without line numbers, as the blueprint
   does in 2.2, misses code moved to a similar place.
+- 2026-12-27: a pull request must pass on macOS, Windows and ARM Linux too, because the README names
+  them. `scripts/dev/flow merge` checks this. GitHub's own protection of `main` still requires only
+  the two x86 Linux checks, until the owner adds the others to it.
