@@ -129,8 +129,10 @@ def _pick_rate(sd, device) -> int:
     if device is None:
         try:
             sd.query_devices(kind="input")
-        except (sd.PortAudioError, ValueError):
-            raise CaptureError("no microphone found, is it plugged in?") from None
+        except (sd.PortAudioError, ValueError) as e:
+            raise CaptureError(
+                f"no microphone found, is it plugged in? Try `barklog devices`. ({e})"
+            ) from e
     error = None
     for factor in (1, 3, 2):
         try:

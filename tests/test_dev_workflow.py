@@ -219,7 +219,11 @@ def test_required_checks_are_the_jobs_ci_runs() -> None:
     assert versions is not None
     jobs = tuple(f"check ({v})" for v in re.findall(r"[\d.]+", versions.group(1)))
     jobs += tuple(re.findall(r"- system: (.*)", workflow))
-    jobs += tuple(re.findall(r"^    name: ([^$\n]*)$", workflow, re.MULTILINE))
+    # A job without a name of its own goes by its id.
+    for job in re.split(r"^  (?=\w+:$)", workflow.split("\njobs:\n")[1], flags=re.MULTILINE)[1:]:
+        if "matrix:" not in job and not job.startswith("report:"):
+            name = re.search(r"^    name: (.*)$", job, re.MULTILINE)
+            jobs += (name.group(1) if name else job.split(":")[0],)
     assert jobs == flow.REQUIRED_CHECKS
 
 

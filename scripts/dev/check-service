@@ -3,7 +3,7 @@
 # It installs packages, a service and a pretend microphone, so never run it on your own computer.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-[ "${CI:-}" = true ] || { echo "This changes the whole system. Only CI runs it." >&2; exit 1; }
+[ "${GITHUB_ACTIONS:-}" = true ] || { echo "This changes the whole system. Only CI runs it." >&2; exit 1; }
 
 barklog="$HOME/.local/bin/barklog"
 config="$HOME/.config/barklog/config.toml"
@@ -28,13 +28,16 @@ property() { systemctl show barklog --property "$1" --value; }
 # Reads all of the journal: with grep -q, pipefail would report the cut-off journalctl.
 in_journal() { sudo journalctl -u barklog -o cat --no-pager | grep -F -- "$1" >/dev/null; }
 restarted() { [ "$(property NRestarts)" -gt 0 ]; }
-heard_the_dog() { "$barklog" today | grep "^Barked" >/dev/null; }
+# Straight from the log: `barklog today` would forget a bark from just before midnight.
+barks() {
+  python3 -c 'import sqlite3, sys
+print(sqlite3.connect(sys.argv[1]).execute("SELECT count(*) FROM bouts").fetchone()[0])' \
+    "$HOME/.local/share/barklog/barklog.db"
+}
+more_barks_than() { [ "$(barks)" -gt "$1" ]; }
 # Every start of a service gets its own id, so this ignores what earlier starts wrote.
 run_logged() { sudo journalctl "_SYSTEMD_INVOCATION_ID=$1" -o cat --no-pager | grep -F -- "$2" >/dev/null; }
-listens_again() {
-  local id; id="$(property InvocationID)"
-  [ "$id" != "$1" ] && run_logged "$id" "INFO listening"
-}
+new_process() { local pid; pid="$(property MainPID)"; [ "$pid" != 0 ] && [ "$pid" != "$1" ]; }
 
 step "install on a clean machine"
 ./install.sh
@@ -67,15 +70,17 @@ with wave.open("tests/fixtures/dog.wav") as w:
 array.array("f", (s / 32768 for s in pcm)).tofile(sys.stdout.buffer)
 PY
 sudo systemctl restart barklog
-until_true "the bark is in the log" heard_the_dog
+until_true "the bark is in the log" more_barks_than 0
 "$barklog" today
 
 step "after a crash it starts again"
-crashed="$(property InvocationID)"
 pid="$(property MainPID)"
 [ "$pid" != 0 ] || fail "it is not running"
 sudo kill -KILL "$pid"
-until_true "a new process listens" listens_again "$crashed"
+before="$(barks)"
+until_true "a new process runs" new_process "$pid"
+# "INFO listening" comes before the microphone is opened, so only a new bark shows that it hears.
+until_true "it hears the dog again" more_barks_than "$before"
 
 step "it stops cleanly"
 last="$(property InvocationID)"
