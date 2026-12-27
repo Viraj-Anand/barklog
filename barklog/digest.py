@@ -5,13 +5,14 @@ from __future__ import annotations
 import logging
 import sqlite3
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Container
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 
 from .config import Config
 from .events import Bout
 from .notify import Notifier, iso
+from .sounds import spoken
 from .store import Store, StoreError
 
 log = logging.getLogger(__name__)
@@ -23,12 +24,15 @@ CHECK_SECONDS = 30
 LONGEST_WAIT = 1800
 
 
-def digest(store: Store, day: date, now: datetime) -> dict:
-    """The facts about a day, or about the part of it before `now` (local time)."""
+def digest(store: Store, day: date, now: datetime, sounds: Container[str] | None = None) -> dict:
+    """The facts about a day, or about the part of it before `now` (local time). With `sounds`,
+    no others are mentioned besides barking."""
     since, until = day_bounds(day)
     so_far = now.timestamp() < until
     until = min(until, now.timestamp())
     bouts = bouts_within(store.bouts(since - LONGEST_BOUT, until), since, until)
+    others = bouts_within(store.other_sounds(since - LONGEST_BOUT, until), since, until)
+    others = [b for b in others if sounds is None or b.kind in sounds]
     listened = store.listened(since, until)
     gap = until - since - listened
     longest = max(bouts, key=lambda b: b.duration, default=None)
@@ -39,9 +43,13 @@ def digest(store: Store, day: date, now: datetime) -> dict:
         "total_s": round(sum(b.duration for b in bouts), 1),
         "longest_s": round(longest.duration, 1) if longest else None,
         "longest_start": iso(longest.start) if longest else None,
+        "other_sounds": {
+            kind: {"bouts": len(some), "total_s": round(sum(b.duration for b in some), 1)}
+            for kind, some in by_kind(others).items()
+        },
         "listened_s": round(listened),
         "not_listened_s": round(gap),
-        "text": f"{day:%a %d %b}: {sentence(bouts, listened, gap, so_far)}",
+        "text": f"{day:%a %d %b}: {sentence(bouts, others, listened, gap, so_far)}",
     }
 
 
@@ -54,10 +62,28 @@ def bouts_within(bouts: list[Bout], since: float, until: float) -> list[Bout]:
     ]
 
 
-def sentence(bouts: list[Bout], listened: float, gap: float, so_far: bool) -> str:
-    if not listened and not bouts:
+def by_kind(others: list[Bout]) -> dict[str, list[Bout]]:
+    kinds = sorted({b.kind for b in others})
+    return {kind: [b for b in others if b.kind == kind] for kind in kinds}
+
+
+def also_heard(others: list[Bout]) -> str:
+    counts = (
+        f"{spoken(kind)} {'once' if len(some) == 1 else f'{len(some)}×'}"
+        for kind, some in by_kind(others).items()
+    )
+    return f"Also heard: {', '.join(counts)}."
+
+
+def sentence(
+    bouts: list[Bout], others: list[Bout], listened: float, gap: float, so_far: bool
+) -> str:
+    if not listened and not bouts and not others:
         return "Not listening, so no data."
     missed = f"not listening for {span(gap)}" if gap >= SMALLEST_GAP else ""
+    if others:  # so it was not quiet otherwise
+        start = barked(bouts, clock) if bouts else f"No barking{' so far' if so_far else ''}"
+        return f"{start}{f', but {missed}' if missed else ''}. {also_heard(others)}"
     if not bouts:
         if missed:
             return f"Quiet while listening, but {missed}."
@@ -65,8 +91,14 @@ def sentence(bouts: list[Bout], listened: float, gap: float, so_far: bool) -> st
     return f"{barked(bouts, clock)}, {f'but {missed}' if missed else 'quiet otherwise'}."
 
 
-def recording_sentence(bouts: list[Bout], when: Callable[[float], str], lost: bool) -> str:
+def recording_sentence(
+    bouts: list[Bout], others: list[Bout], when: Callable[[float], str], lost: bool
+) -> str:
     """About a recording only: nothing is known about the rest of the day."""
+    if others:
+        start = barked(bouts, when) if bouts else "No barking"
+        rest = ", but part of the recording is lost" if lost else ""
+        return f"{start}{rest}. {also_heard(others)}"
     if not bouts:
         if lost:
             return "Quiet in what could be read, but part of the recording is lost."
@@ -95,6 +127,7 @@ class DigestSender:
         self._at = time.fromisoformat(config.notify.digest_at)
         # Just after midnight, the end of yesterday may not be in the log yet.
         self._at = max(self._at, time(0, 1))
+        self._sounds = config.sounds.chosen  # one turned off since yesterday is not sent
         self._notifier = notifier
         self._done: date | None = None
         self._failed: date | None = None
@@ -134,7 +167,7 @@ class DigestSender:
         self._remove_marks(store)
         if now.time() < self._at or self._done == yesterday:
             return True
-        data = {"event": "digest"} | digest(store, yesterday, now)
+        data = {"event": "digest"} | digest(store, yesterday, now, self._sounds)
         ok = True
         for target in self._notifier.targets:
             if not store.claim_digest(yesterday.isoformat(), target):
