@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import io
+import json
 import logging
 import signal
 import sqlite3
 import sys
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from . import __version__
@@ -16,6 +18,7 @@ from .capture import CaptureError, audio_file, list_devices, microphone
 from .classify import HOP, SAMPLE_RATE, Classifier, ModelError, download_model
 from .config import Config, ConfigError, Detection
 from .daemon import CALIBRATION_FLOOR
+from .digest import DigestSender, clock, day_bounds, digest, recording_sentence, span
 from .events import Bout, BoutTracker
 from .store import Store
 
@@ -36,6 +39,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     commands.add_parser("today", help="today's barking")
     commands.add_parser("week", help="the last 7 days")
+    daily = commands.add_parser("digest", help="one sentence about yesterday, or another day")
+    daily.add_argument("--day", type=calendar_day, metavar="YYYY-MM-DD", help="another day")
+    daily.add_argument("--json", action="store_true", help="the same facts for other programs")
     analyze = commands.add_parser("analyze", help="check a recording, without logging it")
     analyze.add_argument("file", type=Path)
     analyze.add_argument(
@@ -51,6 +57,9 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("download-model", help="fetch the YAMNet model (4 MB)")
 
     args = parser.parse_args(argv)
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        # Not every encoding knows "×". A "?" in its place beats no answer at all.
+        sys.stdout.reconfigure(errors="replace")
     try:
         config = configuration.load(args.config)
         return COMMANDS[args.command](args, config) or 0
@@ -79,7 +88,7 @@ def cmd_run(args, config: Config) -> None:
 
     # systemd stops with SIGTERM: leave through the same clean path as Ctrl+C.
     signal.signal(signal.SIGTERM, signal.default_int_handler)
-    notifier = None
+    notifier = digests = None
     try:
         if args.wait_for_clock:
             wait_until_set()
@@ -88,10 +97,16 @@ def cmd_run(args, config: Config) -> None:
         log.info("listening, threshold %.2f, log in %s", threshold, config.database)
         if config.storage.save_clips:
             log.warning("saving audio clips to %s", config.clips_dir)
+        if config.notify.digest_at:
+            # Before the microphone: a day when it was unplugged is worth hearing about.
+            digests = DigestSender(config, notifier)
+            digests.start()
         listen(microphone(config.audio.device), classify, config, store, notifier, args.calibrate)
     except KeyboardInterrupt:
         log.info("stopped")
     finally:
+        if digests:
+            digests.close()
         if notifier:
             notifier.close()
         store.close()
@@ -116,12 +131,22 @@ def cmd_week(args, config: Config) -> None:
         print(f"{day}  {summary(store.bouts(since, until), store.listened(since, until))}")
 
 
+def cmd_digest(args, config: Config) -> None:
+    now = datetime.now()
+    day = args.day or now.date() - timedelta(days=1)
+    if day > now.date():
+        raise ConfigError(f"{day} has not happened yet")
+    facts = digest(Store(config.database), day, now)
+    print(json.dumps(facts) if args.json else facts["text"])
+
+
 def cmd_analyze(args, config: Config) -> None:
     download_model()
     classify = Classifier()
     tracker = BoutTracker(config.detection)
     bouts, best, length = [], 0.0, 0.0
-    windows = audio_file(args.file)
+    losses: list[bool] = []
+    windows = audio_file(args.file, on_loss=lambda: losses.append(True))
     for window in windows:
         score = classify(window.samples).score
         best, length = max(best, score), window.end
@@ -129,6 +154,13 @@ def cmd_analyze(args, config: Config) -> None:
             c.bout for c in tracker.update(window.start, window.end, score) if c.kind == "ended"
         ]
     bouts += [c.bout for c in tracker.finish()]
+    # Without a start time, "at 1:02:04" alone would read as a time of day.
+    suffix = " into the recording" if args.started is None else ""
+    print(
+        recording_sentence(
+            bouts, lambda start: position(start, args.started) + suffix, lost=bool(losses)
+        )
+    )
     print(
         f"{plural(len(bouts), 'bout')} in {span(length)}, highest score {best:.2f} "
         f"(needs {config.detection.threshold:.2f} in "
@@ -187,6 +219,7 @@ COMMANDS = {
     "run": cmd_run,
     "today": cmd_today,
     "week": cmd_week,
+    "digest": cmd_digest,
     "analyze": cmd_analyze,
     "calibration": cmd_calibration,
     "devices": cmd_devices,
@@ -209,12 +242,6 @@ def replay(rows, settings: Detection, threshold: float) -> list[Bout]:
         previous = start
     changes += tracker.finish()
     return [c.bout for c in changes if c.kind == "ended"]
-
-
-def day_bounds(day: datetime) -> tuple[float, float]:
-    """Local midnight to midnight, right on daylight saving days too."""
-    midnight = datetime(day.year, day.month, day.day)
-    return midnight.timestamp(), (midnight + timedelta(days=1)).timestamp()
 
 
 def summary(bouts: list[Bout], listened: float) -> str:
@@ -243,10 +270,6 @@ def plural(n: int, word: str) -> str:
     return f"{n} {word}" if n == 1 else f"{n} {word}s"
 
 
-def clock(t: float) -> str:
-    return datetime.fromtimestamp(t).strftime("%H:%M")
-
-
 def time_of_day(text: str) -> int:
     """Seconds since midnight, from a command line argument like 08:30."""
     try:
@@ -254,6 +277,16 @@ def time_of_day(text: str) -> int:
     except ValueError:
         raise argparse.ArgumentTypeError(f"{text!r} is not a time like 08:30") from None
     return t.hour * 3600 + t.minute * 60
+
+
+def calendar_day(text: str) -> date:
+    try:
+        day = datetime.strptime(text, "%Y-%m-%d").date()
+    except ValueError:
+        day = date.min
+    if day.year < 2000:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a day like 2026-12-24")
+    return day
 
 
 def position(seconds: float, started: int | None) -> str:
@@ -265,16 +298,6 @@ def position(seconds: float, started: int | None) -> str:
     if minutes < 60:
         return f"{minutes}:{rest:02}"
     return f"{minutes // 60}:{minutes % 60:02}:{rest:02}"
-
-
-def span(seconds: float) -> str:
-    seconds = round(seconds)
-    if seconds < 60:
-        return f"{seconds} s"
-    minutes, rest = divmod(seconds, 60)
-    if minutes < 60:
-        return f"{minutes} min {rest} s" if rest and minutes < 10 else f"{minutes} min"
-    return f"{minutes // 60} h {minutes % 60} min"
 
 
 if __name__ == "__main__":

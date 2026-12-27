@@ -39,7 +39,11 @@ day long. Say when you started it and you get clock times:
 barklog analyze recording.m4a --started 08:30
 ```
 
-Without `--started`, times count from the start of the recording.
+The first line sums it up: "Barked 3×, longest 4 min at 13:20, quiet otherwise." It is only about
+the recording, not the rest of the day. If part of the file is known to be lost, it says so. Loss
+that nothing reports, for example in an MP3 that was cut off, goes unnoticed, so check that the
+length on the second line is right. Every bout follows below it. Without `--started`, times count
+from the start of the recording.
 
 On a Mac, allow the terminal to use the microphone when asked, and use
 `caffeinate -i barklog run` to keep it awake with the lid open.
@@ -81,6 +85,7 @@ ExecStart=/home/you/.local/share/barklog/venv/bin/barklog run
 | | |
 |---|---|
 | `barklog today`, `barklog week` | what happened |
+| `barklog digest` | yesterday in one sentence, `--day 2026-12-24` for another day, `--json` for other programs |
 | `barklog run` | listen (the service does this) |
 | `barklog analyze FILE` | check a recording without logging it, `--started 08:30` for clock times |
 | `barklog run --calibrate`, then `barklog calibration` | pick a threshold from your own data |
@@ -92,6 +97,11 @@ ExecStart=/home/you/.local/share/barklog/venv/bin/barklog run
 All off until you set them in the [config file](config.example.toml).
 
 - **ntfy** and **webhook**: a push when a bout starts, at most one per 15 minutes.
+- **Daily digest**: set `digest_at = "08:00"` to also get yesterday in one sentence, by ntfy and
+  webhook: "Sat 26 Dec: Barked 3×, longest 4 min 10 s at 13:20, quiet otherwise." If barklog was
+  not listening for part of the day, it says for how long. If the server can't be
+  reached or refuses the message, it is tried again until midnight. If it is unclear whether the
+  message arrived, it is not sent again, so that you never get it twice.
 - **MQTT**: each bout, while the broker is reachable, as JSON on `barklog/event` and as ON/OFF on `barklog/state`. Home
   Assistant finds the sensor by itself. Install with `pip install '.[mqtt]'`; `install.sh`
   already includes it.
