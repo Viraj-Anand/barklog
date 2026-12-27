@@ -294,3 +294,12 @@ def test_clear_calibration_admits_when_traces_remain(home, capsys):
     assert "deleted" in capsys.readouterr().out
     files = path.parent.glob("barklog.db*")
     assert all(b"SecretLabel" not in f.read_bytes() for f in files)
+
+
+def test_a_settings_folder_that_may_not_be_entered_gives_a_message(home, monkeypatch):
+    def denied(self):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(Path, "exists", denied)
+    with pytest.raises(ConfigError, match="cannot read .*Permission denied"):
+        configuration.load()
