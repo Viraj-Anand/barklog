@@ -32,6 +32,13 @@ CREATE TABLE IF NOT EXISTS calibration (
     score REAL NOT NULL,
     top_label TEXT NOT NULL
 );
+
+-- Daily digests sent, or being sent, so that a restart does not send one twice.
+CREATE TABLE IF NOT EXISTS digests (
+    day TEXT NOT NULL,
+    target TEXT NOT NULL,
+    PRIMARY KEY (day, target)
+);
 """
 
 
@@ -117,6 +124,16 @@ class Store:
             total += max(0.0, end - start)
             covered = max(covered, end)
         return total
+
+    def claim_digest(self, day: str, target: str) -> bool:
+        """Mark a digest as sent. False if it already was."""
+        # On disk before the message goes out, so that a power cut can't lose the mark.
+        self.db.execute("PRAGMA synchronous = FULL")
+        cursor = self.db.execute("INSERT OR IGNORE INTO digests VALUES (?, ?)", (day, target))
+        return cursor.rowcount == 1
+
+    def release_digest(self, day: str, target: str) -> None:
+        self.db.execute("DELETE FROM digests WHERE day = ? AND target = ?", (day, target))
 
     def add_calibration(self, start: float, end: float, score: float, label: str) -> None:
         self.db.execute("INSERT INTO calibration VALUES (?, ?, ?, ?)", (start, end, score, label))
