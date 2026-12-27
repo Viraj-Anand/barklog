@@ -1,12 +1,14 @@
 """The real pipeline on real sound. Skipped if the model cannot be fetched."""
 
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from barklog import cli
-from barklog.capture import CaptureError, Decimator, Window, audio_file, write_wav
+from barklog.capture import CaptureError, Decimator, Window, audio_file, microphone, write_wav
 from barklog.classify import (
     HOP,
     SAMPLE_RATE,
@@ -131,6 +133,21 @@ def test_decimator_keeps_speech_band_and_removes_aliases(factor):
     assert level(1000) == pytest.approx(1, abs=0.02)
     assert level(6000) == pytest.approx(1, abs=0.05)
     assert level(10_000) < 0.01  # would fold back into the audible band
+
+
+def test_no_microphone_is_said_plainly(monkeypatch):
+    class PortAudioError(Exception):
+        pass
+
+    def nothing(device=None, **kwargs):
+        raise PortAudioError("Error querying device -1")
+
+    sd = SimpleNamespace(
+        PortAudioError=PortAudioError, query_devices=nothing, check_input_settings=nothing
+    )
+    monkeypatch.setitem(sys.modules, "sounddevice", sd)
+    with pytest.raises(CaptureError, match="no microphone found"):
+        next(microphone())
 
 
 def test_short_file_is_padded(tmp_path):

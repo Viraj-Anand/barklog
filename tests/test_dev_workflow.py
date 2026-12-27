@@ -218,7 +218,15 @@ def test_required_checks_are_the_jobs_ci_runs() -> None:
     versions = re.search(r"python: \[(.*)\]", workflow)
     assert versions is not None
     jobs = tuple(f"check ({v})" for v in re.findall(r"[\d.]+", versions.group(1)))
+    jobs += tuple(re.findall(r"- system: (.*)", workflow))
+    jobs += tuple(re.findall(r"^    name: ([^$\n]*)$", workflow, re.MULTILINE))
     assert jobs == flow.REQUIRED_CHECKS
+
+
+def test_the_report_on_main_covers_every_job() -> None:
+    workflow = (ROOT / ".github/workflows/check.yml").read_text()
+    jobs = re.findall(r"^  (\w+):$", workflow.split("\njobs:\n")[1], re.MULTILINE)
+    assert f"needs: [{', '.join(job for job in jobs if job != 'report')}]" in workflow
 
 
 @pytest.mark.parametrize(

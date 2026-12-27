@@ -5,8 +5,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-[ -x .venv/bin/ruff ] || { echo "Run scripts/dev/setup first." >&2; exit 1; }
-export PATH="$PWD/.venv/bin:$PATH"
+bin=.venv/bin
+[ "${OS:-}" = Windows_NT ] && bin=.venv/Scripts
+[ -x "$bin/ruff" ] || { echo "Run scripts/dev/setup first." >&2; exit 1; }
+export PATH="$PWD/$bin:$PATH"
 
 # ruff and mypy skip files without .py unless they are named.
 code=(. scripts/dev/flow)

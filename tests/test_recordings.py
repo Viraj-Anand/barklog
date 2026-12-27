@@ -1,5 +1,6 @@
 """Recordings of any length. No sound model and no real ffmpeg needed."""
 
+import subprocess
 import sys
 import threading
 import tracemalloc
@@ -37,6 +38,13 @@ def ffmpeg(monkeypatch, tmp_path):
         script.write_text(f"#!{sys.executable}\nimport sys\n{code}\n")
         script.chmod(0o755)
         monkeypatch.setenv("PATH", str(folder))
+        if sys.platform == "win32":  # can't run a script by its name
+            start = subprocess.Popen
+            monkeypatch.setattr(
+                subprocess,
+                "Popen",
+                lambda command, **options: start([sys.executable, script, *command[1:]], **options),
+            )
         recording = tmp_path / "phone.m4a"
         recording.write_bytes(b"not a WAV")
         return recording
