@@ -220,7 +220,7 @@ def test_required_checks_are_the_jobs_ci_runs() -> None:
     jobs = tuple(f"check ({v})" for v in re.findall(r"[\d.]+", versions.group(1)))
     jobs += tuple(re.findall(r"- system: (.*)", workflow))
     # A job without a name of its own goes by its id.
-    for job in re.split(r"^  (?=\w+:$)", workflow.split("\njobs:\n")[1], flags=re.MULTILINE)[1:]:
+    for job in re.split(r"^  (?=[\w-]+:$)", workflow.split("\njobs:\n")[1], flags=re.MULTILINE)[1:]:
         if "matrix:" not in job and not job.startswith("report:"):
             name = re.search(r"^    name: (.*)$", job, re.MULTILINE)
             jobs += (name.group(1) if name else job.split(":")[0],)
@@ -229,7 +229,7 @@ def test_required_checks_are_the_jobs_ci_runs() -> None:
 
 def test_the_report_on_main_covers_every_job() -> None:
     workflow = (ROOT / ".github/workflows/check.yml").read_text()
-    jobs = re.findall(r"^  (\w+):$", workflow.split("\njobs:\n")[1], re.MULTILINE)
+    jobs = re.findall(r"^  ([\w-]+):$", workflow.split("\njobs:\n")[1], re.MULTILINE)
     assert f"needs: [{', '.join(job for job in jobs if job != 'report')}]" in workflow
 
 
