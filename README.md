@@ -48,8 +48,9 @@ On a Mac, allow the terminal to use the microphone when asked, and use
 
 - Raspberry Pi 4 or 5 with 64-bit Raspberry Pi OS (Bookworm or later)
 - a USB microphone that records at 16, 32 or 48 kHz (most do)
-- a network connection at boot: a Pi has no clock of its own, except a Pi 5 with a battery,
-  and logs wrong times until it has fetched the time
+- a network connection at boot: a Pi forgets the time without power, except a Pi 5 with a clock
+  battery. After a power cut the service listens only once it has fetched the time, so that no bark
+  gets a wrong one. Until then `journalctl -u barklog` says that it is waiting
 
 ```
 git clone https://github.com/jannelaiho/barklog && cd barklog
@@ -63,6 +64,17 @@ barklog today                            # bark, wait 10 s, look
 
 `install.sh` sets up a service that starts at boot and restarts by itself, for example after
 the microphone was unplugged. If `barklog` is not found, log out and in again.
+
+If the Pi can't fetch the time, because there is no network or it blocks time servers (NTP), and it
+has no clock battery either, barklog keeps waiting, even if you set the clock by hand. To turn the
+wait off, run `sudo systemctl edit barklog`, add this with your own user name, and restart it.
+After a power cut you then have to set the clock before you can trust the times.
+
+```
+[Service]
+ExecStart=
+ExecStart=/home/you/.local/share/barklog/venv/bin/barklog run
+```
 
 ## Commands
 
