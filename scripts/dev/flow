@@ -71,8 +71,9 @@ SAFE_EMAIL = re.compile(r"(^noreply@(anthropic|github)\.com|@users\.noreply\.git
 # The owner wants commits without a word about AI, and no links that only they can open.
 _AI = (
     r"(claude(?=\W*(<|$|opus|sonnet|haiku|fable|code\b))"
-    r"|(github )?copilot|codex|chatgpt|gemini|aider|devin|amp"
-    r"|cursor(?!\()(?=\W*(<|$|agent\b)))\b"
+    r"|(github )?copilot|codex|chatgpt|gemini|aider"
+    r"|(devin|amp)(?=\W*(<|$|ai\b))"
+    r"|cursor(?!\()(?=\W*(<|$|agent\b|bot\b)))\b"
 )
 AI_CREDIT = re.compile(
     rf"^(author|co-authored-by): *{_AI}[^\n]*<|<noreply@anthropic\.com>|^claude-session:"
