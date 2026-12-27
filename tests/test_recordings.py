@@ -1,5 +1,7 @@
 """Recordings of any length. No sound model and no real ffmpeg needed."""
 
+import io
+import struct
 import sys
 import threading
 import tracemalloc
@@ -101,7 +103,9 @@ def test_analyze_a_long_recording(tmp_path, capsys, loud_is_a_bark):
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
-    first, *bouts = capsys.readouterr().out.splitlines()
+    sentence, first, *bouts = capsys.readouterr().out.splitlines()
+    assert sentence.startswith("Barked 2×, longest ")
+    assert sentence.endswith(" into the recording, quiet otherwise.")
     assert first.startswith("2 bouts in 1 h 2 min")
     assert [b.split()[:2] for b in bouts] == [["at", "0:58"], ["at", "1:02:04"]]
     assert bouts[0].index("peak") == bouts[1].index("peak")
@@ -113,8 +117,98 @@ def test_started_shows_clock_times_also_past_midnight(tmp_path, capsys, loud_is_
     barks = (90 * SAMPLE_RATE, HOUR)
     path = recording_with_barks(tmp_path / "night.wav", HOUR + BLOCK, *barks)
     assert cli.main(["analyze", str(path), "--started", "23:05"]) == 0
-    bouts = capsys.readouterr().out.splitlines()[1:]
+    bouts = capsys.readouterr().out.splitlines()[2:]
     assert [b.split()[:2] for b in bouts] == [["at", "23:06"], ["at", "00:04"]]
+
+
+@pytest.mark.parametrize(
+    ("started", "at"),
+    [(["--started", "08:30"], "09:30"), ([], "1:00:29 into the recording")],
+)
+def test_one_sentence_sums_up_the_recording(tmp_path, capsys, loud_is_a_bark, started, at):
+    # The second bout, of two barks 3 seconds apart, is the longest.
+    barks = (90 * SAMPLE_RATE, HOUR + 30 * SAMPLE_RATE, HOUR + 33 * SAMPLE_RATE)
+    path = recording_with_barks(tmp_path / "day.wav", HOUR + 5 * BLOCK, *barks)
+    assert cli.main(["analyze", str(path), *started]) == 0
+    sentence, _, _, longest = capsys.readouterr().out.splitlines()
+    length = " ".join(longest.split()[2:4])
+    assert sentence == f"Barked 2×, longest {length} at {at}, quiet otherwise."
+
+
+@pytest.mark.parametrize(
+    ("barks", "expected"),
+    [
+        ((), "Quiet in what could be read, but part of the recording is lost."),
+        ((90 * SAMPLE_RATE,), " at 08:31, but part of the recording is lost."),
+    ],
+)
+def test_a_recording_cut_short_is_not_called_quiet(
+    tmp_path, capsys, loud_is_a_bark, barks, expected
+):
+    path = recording_with_barks(tmp_path / "cut.wav", 12 * BLOCK, *barks)
+    path.write_bytes(path.read_bytes()[: 44 + 2 * 10 * BLOCK])
+    assert cli.main(["analyze", str(path), "--started", "08:30"]) == 0
+    sentence = capsys.readouterr().out.splitlines()[0]
+    assert sentence.endswith(expected) and "quiet otherwise" not in sentence
+
+
+@pytest.mark.parametrize(
+    ("tag", "channels", "width"),
+    [(1, 2, 2), (1, 1, 3), (3, 1, 4), (0xFFFE, 2, 2)],  # 0xFFFE: Python 3.11 can't open it
+)
+def test_a_cut_wav_that_ffmpeg_reads_in_silence_is_noticed(
+    tmp_path, ffmpeg, capsys, caplog, loud_is_a_bark, tag, channels, width
+):
+    ffmpeg("sys.stdout.buffer.write(bytes(4 * 160_000))")
+    frame = channels * width
+    size = 125 * 48_000 * frame
+    fmt = struct.pack("<HHIIHH", tag, channels, 48_000, 48_000 * frame, frame, 8 * width)
+    if tag == 0xFFFE:
+        fmt += struct.pack("<HHI", 22, 16, 3) + bytes.fromhex("0100000000001000800000aa00389b71")
+    chunks = b"fmt " + struct.pack("<I", len(fmt)) + fmt + b"note\x03\0\0\0abc\0"
+    header = b"RIFF" + struct.pack("<I", size) + b"WAVE" + chunks
+    path = tmp_path / "cut.wav"
+    with path.open("wb") as f:
+        f.write(header + b"data" + struct.pack("<I", size))
+        f.truncate(f.tell() + 10 * 48_000 * frame)
+    assert cli.main(["analyze", str(path)]) == 0
+    sentence = capsys.readouterr().out.splitlines()[0]
+    assert sentence == "Quiet in what could be read, but part of the recording is lost."
+    assert "cut short: 115 s" in caplog.text
+
+
+def test_a_damaged_phone_recording_is_not_called_quiet(ffmpeg, capsys, loud_is_a_bark):
+    recording = ffmpeg(
+        "print('bad frame', file=sys.stderr); sys.stdout.buffer.write(bytes(4 * 160_000))"
+    )
+    assert cli.main(["analyze", str(recording)]) == 0
+    sentence = capsys.readouterr().out.splitlines()[0]
+    assert sentence == "Quiet in what could be read, but part of the recording is lost."
+
+
+def test_output_in_an_encoding_without_the_times_sign(tmp_path, monkeypatch, loud_is_a_bark):
+    path = recording_with_barks(tmp_path / "day.wav", 9 * BLOCK, 0, 6 * BLOCK)
+    out = io.TextIOWrapper(io.BytesIO(), encoding="cp1251")
+    monkeypatch.setattr("sys.stdout", out)
+    assert cli.main(["analyze", str(path)]) == 0
+    out.flush()
+    assert out.buffer.getvalue().startswith(b"Barked 2?, longest ")
+
+
+def test_a_single_bark_in_a_recording(tmp_path, capsys, loud_is_a_bark):
+    path = recording_with_barks(tmp_path / "day.wav", 12 * BLOCK, 90 * SAMPLE_RATE)
+    assert cli.main(["analyze", str(path), "--started", "08:30"]) == 0
+    sentence = capsys.readouterr().out.splitlines()[0]
+    assert sentence.startswith("Barked once, for ")
+    assert sentence.endswith(" at 08:31, quiet otherwise.")
+
+
+@pytest.mark.parametrize("started", [[], ["--started", "08:30"]])
+def test_a_quiet_recording_says_nothing_about_the_day(tmp_path, capsys, loud_is_a_bark, started):
+    path = recording_with_barks(tmp_path / "quiet.wav", 2 * BLOCK)
+    assert cli.main(["analyze", str(path), *started]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == "Quiet for the whole recording." and len(out) == 2
 
 
 @pytest.mark.parametrize("text", ["25:00", "8.30", "noon", ""])
