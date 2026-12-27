@@ -167,7 +167,8 @@ def test_clip_stays_short_after_the_clock_is_set_back(tmp_path):
     recorder.ended(Bout(9_500, 9_501, 0.9))
     (clip,) = tmp_path.glob("*.wav")
     assert clip.stat().st_size < 4 * SAMPLE_RATE * 2
-    assert clip.stat().st_mode & 0o077 == 0
+    if sys.platform != "win32":  # there, access follows the folder, and the mode says nothing
+        assert clip.stat().st_mode & 0o077 == 0
 
 
 def test_muted_microphone_is_not_listening(config):

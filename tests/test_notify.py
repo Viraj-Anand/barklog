@@ -10,6 +10,8 @@ from barklog.config import Config
 from barklog.events import Bout
 from barklog.notify import Notifier
 
+NOW = 1_700_000_000  # Windows has no local time for the first day of 1970
+
 
 @pytest.fixture
 def server():
@@ -45,8 +47,8 @@ def config_for(server, **notify_settings):
 
 def test_push_and_rate_limit(server):
     notifier = Notifier(config_for(server))
-    notifier.started(Bout(1000, 1001, 0.8))
-    notifier.started(Bout(1100, 1101, 0.8))
+    notifier.started(Bout(NOW, NOW + 1, 0.8))
+    notifier.started(Bout(NOW + 100, NOW + 101, 0.8))
     notifier.close()
     (ntfy_path, text), (hook_path, body) = server.received
     assert (ntfy_path, hook_path) == ("/topic", "/hook")
@@ -57,8 +59,8 @@ def test_push_and_rate_limit(server):
 
 def test_no_rate_limit_when_zero(server):
     notifier = Notifier(config_for(server, min_interval=0, webhook_url=""))
-    notifier.started(Bout(1000, 1001, 0.8))
-    notifier.started(Bout(1100, 1101, 0.8))
+    notifier.started(Bout(NOW, NOW + 1, 0.8))
+    notifier.started(Bout(NOW + 100, NOW + 101, 0.8))
     notifier.close()
     assert len(server.received) == 2
 
@@ -80,7 +82,7 @@ def test_failure_is_logged_without_the_secret_topic(monkeypatch, caplog):
 
 def test_silent_by_default():
     notifier = Notifier(Config())
-    notifier.started(Bout(1000, 1001, 0.8))
+    notifier.started(Bout(NOW, NOW + 1, 0.8))
     assert notifier._worker is None and notifier._mqtt is None
 
 
@@ -108,8 +110,8 @@ def test_garbage_response_does_not_stop_later_pushes(monkeypatch):
         config.notify.ntfy_url = f"http://127.0.0.1:{listener.getsockname()[1]}/t"
         config.notify.min_interval = 0
         notifier = Notifier(config)
-        notifier.started(Bout(1000, 1001, 0.8))
-        notifier.started(Bout(1100, 1101, 0.8))
+        notifier.started(Bout(NOW, NOW + 1, 0.8))
+        notifier.started(Bout(NOW + 100, NOW + 101, 0.8))
         notifier.close()
     assert len(hits) == 2
 

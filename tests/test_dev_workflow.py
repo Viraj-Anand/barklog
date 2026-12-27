@@ -318,6 +318,7 @@ class Repository:
         monkeypatch.chdir(self.work)
         for key, value in {"name": "t", "email": "noreply@github.com"}.items():
             flow.git("config", f"user.{key}", value)
+        flow.git("config", "core.autocrlf", "false")  # Git for Windows would hide new line ends
         flow.git("switch", "-q", "-C", "main")
         self.main = self.commit({"code.py": self.TWINS.encode(), "other.txt": b"1\n"})
         flow.git("push", "-q", "origin", "main")
@@ -584,7 +585,8 @@ def test_git_too_old_to_compare_says_so(repo: Repository, monkeypatch: pytest.Mo
 
 
 def test_conflict_in_a_file_with_an_odd_name_is_a_plain_no(repo: Repository) -> None:
-    name = os.fsdecode(b"odd-\xff.txt")
+    # Only Linux allows a name that isn't valid text.
+    name = os.fsdecode(b"odd-\xff.txt") if sys.platform == "linux" else "odd-\u00e9.txt"
     seen = repo.commit({name: b"mine\n"})
     flow.git("push", "-q", "origin", "topic")
     repo.move_main({name: b"theirs\n"})
